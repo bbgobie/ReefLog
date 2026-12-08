@@ -1,0 +1,15 @@
+services:
+  reeflog:
+    build: .
+    container_name: reeflog
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=America/New_York
+      - PORT=3000
+      - REEFLOG_DB_PATH=/data/reeflog.db
+      # Optional: set an API key if exposing ReefLog outside your LAN
+      # - REEFLOG_API_KEY=change-me-to-a-secret-key

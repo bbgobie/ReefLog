@@ -1,0 +1,110 @@
+# ReefLog API & MCP Reference
+
+Base URL: `http://<your-synology-ip>:3000`
+
+If `REEFLOG_API_KEY` is configured, include either:
+- `Authorization: Bearer <key>`
+- `X-API-Key: <key>`
+
+(`/api/health` remains unauthenticated for Docker `HEALTHCHECK`.)
+
+---
+
+## MCP Endpoints & Tools
+
+- **Streamable HTTP**: `POST /mcp`
+- **Legacy SSE**: `GET /mcp/sse` + `POST /mcp/messages`
+- **Stdio**: `node server/mcp-stdio.js`
+
+### Available MCP Tools
+
+| Tool | Purpose | Key Arguments |
+| --- | --- | --- |
+| `get_tank_summary` | Current tank snapshot, latest readings, dates, deltas, and status | `include_untracked?` |
+| `list_parameters` | All parameter keys, units, target ranges, and tracking flags | `tracked_only?` |
+| `log_parameters` | Log 1 or more parameters (partial submissions supported) | `values` (`{ key: number }`), `measured_at?`, `note?` |
+| `get_parameter_history` | Time-series readings, stats (`min`, `max`, `avg`, `% in range`), and events | `parameter?`, `days?`, `start_date?`, `end_date?`, `limit?` |
+| `configure_parameter` | Update target min/max, unit, tracked toggle, or create custom parameter | `parameter`, `create?`, `target_min?`, `target_max?`, `tracked?`, `unit?` |
+| `update_reading` | Edit an existing reading's value, date, or note | `reading_id`, `value?`, `measured_at?`, `note?` |
+| `delete_reading` | Remove an erroneous reading | `reading_id` |
+| `list_maintenance_tasks` | List scheduled maintenance tasks and recent completion logs | `active_only?` |
+| `complete_maintenance_task` | Complete a task (or log ad-hoc maintenance) and advance next due date | `task_id?`, `title?`, `completed_at?`, `details?`, `notes?` |
+| `list_dosing_channels` | List automated doser channels and recent dose change history | `active_only?` |
+| `set_dosing_channel` | Create a doser channel or update `daily_amount` (auto-logs changes) | `channel_id?`, `name?`, `parameter_key?`, `daily_amount`, `unit?`, `note?` |
+| `list_livestock` | List corals, fish, and invertebrates | `category?`, `status?` |
+| `add_livestock` | Add new livestock to the tank inventory | `name`, `category?`, `species?`, `quantity?`, `acquired_at?`, `placement?`, `status?`, `notes?` |
+
+### Available MCP Resources
+
+- `reeflog://summary` — Live JSON tank summary
+- `reeflog://parameters` — Full parameter definitions and target ranges
+
+---
+
+## REST API Endpoints
+
+### Parameters & Readings
+- `GET /api/health`
+- `GET /api/openapi.json`
+- `GET /api/settings` / `PATCH /api/settings`
+- `GET /api/summary?include_untracked=false`
+- `GET /api/parameters?tracked=true`
+- `POST /api/parameters`
+- `PATCH /api/parameters/:idOrKey`
+- `DELETE /api/parameters/:idOrKey`
+- `GET /api/readings?parameter=alkalinity&start=...&end=...&limit=200`
+- `POST /api/readings`
+- `PATCH /api/readings/:id`
+- `DELETE /api/readings/:id`
+- `GET /api/history?parameter=alkalinity&days=30`
+- `GET /api/events?parameter=alkalinity&start=...&end=...`
+- `GET /api/export?format=json|csv`
+
+#### Example: Log Partial Parameters
+```bash
+curl -X POST http://localhost:3000/api/readings \
+  -H "Content-Type: application/json" \
+  -d '{
+    "measured_at": "2026-12-07T20:30:00Z",
+    "note": "Hanna checker",
+    "values": {
+      "alkalinity": 8.5,
+      "phosphate": 0.04
+    }
+  }'
+```
+
+### Maintenance
+- `GET /api/maintenance/tasks?active=true`
+- `POST /api/maintenance/tasks`
+- `PATCH /api/maintenance/tasks/:id`
+- `DELETE /api/maintenance/tasks/:id`
+- `POST /api/maintenance/tasks/:id/complete`
+- `GET /api/maintenance/logs` / `POST /api/maintenance/logs` / `DELETE /api/maintenance/logs/:id`
+
+#### Example: Complete Water Change
+```bash
+curl -X POST http://localhost:3000/api/maintenance/tasks/1/complete \
+  -H "Content-Type: application/json" \
+  -d '{"details":"15% (15 gal)","notes":"Matched 1.025 SG"}'
+```
+
+### Automated Dosing
+- `GET /api/dosing/channels`
+- `POST /api/dosing/channels`
+- `PATCH /api/dosing/channels/:id` (automatically records a change in `/api/dosing/logs` when `daily_amount` changes)
+- `DELETE /api/dosing/channels/:id`
+- `GET /api/dosing/logs?parameter=alkalinity` / `DELETE /api/dosing/logs/:id`
+
+#### Example: Adjust Automated Doser Channel
+```bash
+curl -X PATCH http://localhost:3000/api/dosing/channels/1 \
+  -H "Content-Type: application/json" \
+  -d '{"daily_amount":24,"note":"Alk trending down slightly"}'
+```
+
+### Livestock
+- `GET /api/livestock?category=coral&status=active`
+- `POST /api/livestock`
+- `PATCH /api/livestock/:id`
+- `DELETE /api/livestock/:id`

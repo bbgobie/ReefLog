@@ -1,0 +1,652 @@
+import express from 'express';
+import { z } from 'zod';
+import { slugifyKey } from './db.js';
+
+const parameterCreateSchema = z.object({
+  key: z.string().min(1).max(64).optional(),
+  name: z.string().min(1).max(80),
+  unit: z.string().max(24).optional().default(''),
+  target_min: z.number().nullable().optional(),
+  target_max: z.number().nullable().optional(),
+  decimals: z.number().int().min(0).max(4).optional().default(2),
+  step: z.number().positive().optional().default(0.1),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#38bdf8'),
+  tracked: z.boolean().optional().default(true),
+  sort_order: z.number().int().optional(),
+});
+
+const parameterUpdateSchema = z.object({
+  name: z.string().min(1).max(80).optional(),
+  unit: z.string().max(24).optional(),
+  target_min: z.number().nullable().optional(),
+  target_max: z.number().nullable().optional(),
+  decimals: z.number().int().min(0).max(4).optional(),
+  step: z.number().positive().optional(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  tracked: z.boolean().optional(),
+  sort_order: z.number().int().optional(),
+});
+
+const readingCreateSchema = z.object({
+  parameter: z.union([z.string(), z.number()]).optional(),
+  value: z.union([z.number(), z.string()]).optional(),
+  values: z.record(z.union([z.number(), z.string(), z.null()])).optional(),
+  readings: z
+    .array(
+      z.object({
+        parameter: z.union([z.string(), z.number()]).optional(),
+        key: z.string().optional(),
+        parameter_id: z.number().int().optional(),
+        value: z.union([z.number(), z.string(), z.null()]),
+        measured_at: z.string().optional(),
+        note: z.string().nullable().optional(),
+      })
+    )
+    .optional(),
+  measured_at: z.string().optional(),
+  note: z.string().max(500).nullable().optional(),
+  source: z.string().max(32).optional().default('api'),
+});
+
+const readingUpdateSchema = z.object({
+  value: z.number().optional(),
+  measured_at: z.string().optional(),
+  note: z.string().max(500).nullable().optional(),
+});
+
+const settingsUpdateSchema = z.object({
+  tank_name: z.string().min(1).max(100).optional(),
+  tank_volume: z.string().max(50).optional(),
+  tank_notes: z.string().max(1000).optional(),
+});
+
+const maintenanceTaskCreateSchema = z.object({
+  title: z.string().min(1).max(120),
+  category: z.string().max(40).optional().default('general'),
+  interval_days: z.number().int().positive().nullable().optional(),
+  next_due_at: z.string().nullable().optional(),
+  show_on_charts: z.boolean().optional().default(true),
+  notes: z.string().max(500).nullable().optional(),
+  active: z.boolean().optional().default(true),
+});
+
+const maintenanceTaskUpdateSchema = maintenanceTaskCreateSchema.partial();
+
+const maintenanceCompleteSchema = z.object({
+  title: z.string().min(1).max(120).optional(),
+  category: z.string().max(40).optional(),
+  completed_at: z.string().optional(),
+  details: z.string().max(120).nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+  show_on_charts: z.boolean().optional(),
+  source: z.string().max(32).optional().default('api'),
+});
+
+const dosingChannelCreateSchema = z.object({
+  name: z.string().min(1).max(100),
+  supplement: z.string().max(120).optional().default(''),
+  parameter_key: z.string().max(64).nullable().optional(),
+  daily_amount: z.number().min(0),
+  unit: z.string().max(24).optional().default('mL/day'),
+  schedule_note: z.string().max(200).nullable().optional(),
+  changed_at: z.string().optional(),
+  note: z.string().max(500).nullable().optional(),
+  active: z.boolean().optional().default(true),
+  source: z.string().max(32).optional().default('api'),
+});
+
+const dosingChannelUpdateSchema = dosingChannelCreateSchema.partial();
+
+const livestockCreateSchema = z.object({
+  name: z.string().min(1).max(120),
+  species: z.string().max(120).nullable().optional(),
+  category: z.enum(['coral', 'fish', 'invert', 'anemone', 'macroalgae', 'other']).optional().default('coral'),
+  quantity: z.number().int().min(1).optional().default(1),
+  acquired_at: z.string().optional(),
+  source_vendor: z.string().max(120).nullable().optional(),
+  placement: z.string().max(120).nullable().optional(),
+  status: z.enum(['active', 'quarantine', 'passed', 'rehomed']).optional().default('active'),
+  notes: z.string().max(1000).nullable().optional(),
+});
+
+const livestockUpdateSchema = livestockCreateSchema.partial();
+
+export function buildOpenApiSpec(baseUrl = '') {
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'ReefLog API',
+      version: '1.0.0',
+      description:
+        'REST API for ReefLog reef tank parameter monitoring, partial parameter logging, target range configuration, and historical analysis.',
+    },
+    servers: baseUrl ? [{ url: baseUrl }] : [{ url: '/' }],
+    paths: {
+      '/api/health': {
+        get: { summary: 'Health check', responses: { 200: { description: 'Healthy' } } },
+      },
+      '/api/summary': {
+        get: {
+          summary: 'Get current tank summary with latest parameter readings and target status',
+          parameters: [
+            { name: 'include_untracked', in: 'query', schema: { type: 'boolean' } },
+          ],
+          responses: { 200: { description: 'Tank summary JSON' } },
+        },
+      },
+      '/api/parameters': {
+        get: {
+          summary: 'List configured reef parameters and target ranges',
+          parameters: [{ name: 'tracked', in: 'query', schema: { type: 'boolean' } }],
+          responses: { 200: { description: 'Array of parameter configs' } },
+        },
+        post: {
+          summary: 'Create a custom reef parameter',
+          responses: { 201: { description: 'Created parameter' } },
+        },
+      },
+      '/api/parameters/{idOrKey}': {
+        patch: {
+          summary: 'Update target ranges, units, or tracked toggle for a parameter',
+          parameters: [
+            { name: 'idOrKey', in: 'path', required: true, schema: { type: 'string' } },
+          ],
+          responses: { 200: { description: 'Updated parameter' } },
+        },
+      },
+      '/api/readings': {
+        get: {
+          summary: 'Query parameter readings',
+          parameters: [
+            { name: 'parameter', in: 'query', schema: { type: 'string' } },
+            { name: 'start', in: 'query', schema: { type: 'string', format: 'date-time' } },
+            { name: 'end', in: 'query', schema: { type: 'string', format: 'date-time' } },
+            { name: 'limit', in: 'query', schema: { type: 'integer' } },
+          ],
+          responses: { 200: { description: 'Readings list' } },
+        },
+        post: {
+          summary: 'Log one or multiple parameter readings (partial parameters supported)',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                example: {
+                  measured_at: '2026-12-07T20:00:00Z',
+                  note: 'Evening Hanna test',
+                  values: { alkalinity: 8.6, nitrate: 6.5 },
+                },
+              },
+            },
+          },
+          responses: { 201: { description: 'Inserted readings' } },
+        },
+      },
+      '/api/history': {
+        get: {
+          summary: 'Get time-series readings, chart event markers, and min/max/avg/in-range stats',
+          parameters: [
+            { name: 'parameter', in: 'query', schema: { type: 'string' } },
+            { name: 'days', in: 'query', schema: { type: 'integer' } },
+            { name: 'start', in: 'query', schema: { type: 'string', format: 'date-time' } },
+            { name: 'end', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          ],
+          responses: { 200: { description: 'Historical series, events, and stats' } },
+        },
+      },
+      '/api/maintenance/tasks': {
+        get: { summary: 'List maintenance tasks and due statuses', responses: { 200: { description: 'Tasks' } } },
+        post: { summary: 'Create a maintenance reminder task', responses: { 201: { description: 'Created task' } } },
+      },
+      '/api/maintenance/tasks/{id}/complete': {
+        post: { summary: 'Complete a maintenance task and advance its next due date', responses: { 201: { description: 'Completed log + updated task' } } },
+      },
+      '/api/dosing/channels': {
+        get: { summary: 'List automated doser channels and current settings', responses: { 200: { description: 'Channels' } } },
+        post: { summary: 'Add an automated doser channel', responses: { 201: { description: 'Created channel' } } },
+      },
+      '/api/dosing/channels/{id}': {
+        patch: { summary: 'Update doser channel setting (automatically logs change when daily_amount changes)', responses: { 200: { description: 'Updated channel' } } },
+      },
+      '/api/livestock': {
+        get: { summary: 'List tank livestock inventory', responses: { 200: { description: 'Livestock list' } } },
+        post: { summary: 'Add new fish, coral, or invertebrate', responses: { 201: { description: 'Created livestock' } } },
+      },
+      '/api/events': {
+        get: { summary: 'List chronological timeline events for chart markers', responses: { 200: { description: 'Events' } } },
+      },
+    },
+  };
+}
+
+export function createApiRouter(store) {
+  const router = express.Router();
+
+  router.get('/health', (_req, res) => {
+    res.json({
+      ok: true,
+      status: 'healthy',
+      service: 'reeflog',
+      version: '1.0.0',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  router.get('/openapi.json', (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    res.json(buildOpenApiSpec(baseUrl));
+  });
+
+  router.get('/settings', (_req, res) => {
+    res.json({ settings: store.getSettings() });
+  });
+
+  router.patch('/settings', (req, res) => {
+    const parsed = settingsUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid settings payload', details: parsed.error.flatten() });
+    }
+    const settings = store.updateSettings(parsed.data);
+    res.json({ settings });
+  });
+
+  router.get('/summary', (req, res) => {
+    const includeUntracked = req.query.include_untracked === 'true';
+    res.json(store.getSummary({ includeUntracked }));
+  });
+
+  router.get('/parameters', (req, res) => {
+    const trackedOnly = req.query.tracked === 'true';
+    res.json({ parameters: store.listParameters({ trackedOnly }) });
+  });
+
+  router.post('/parameters', (req, res) => {
+    const parsed = parameterCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid parameter payload', details: parsed.error.flatten() });
+    }
+    const data = parsed.data;
+    if (
+      data.target_min !== null &&
+      data.target_min !== undefined &&
+      data.target_max !== null &&
+      data.target_max !== undefined &&
+      data.target_min > data.target_max
+    ) {
+      return res.status(400).json({ error: 'target_min cannot exceed target_max' });
+    }
+    try {
+      const created = store.createParameter({
+        ...data,
+        key: data.key || slugifyKey(data.name),
+      });
+      res.status(201).json({ parameter: created });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/parameters/:idOrKey', (req, res) => {
+    const parsed = parameterUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid parameter update', details: parsed.error.flatten() });
+    }
+    const existing = store.getParameter(req.params.idOrKey);
+    if (!existing) {
+      return res.status(404).json({ error: 'Parameter not found' });
+    }
+    const nextMin =
+      parsed.data.target_min !== undefined ? parsed.data.target_min : existing.target_min;
+    const nextMax =
+      parsed.data.target_max !== undefined ? parsed.data.target_max : existing.target_max;
+    if (nextMin !== null && nextMax !== null && nextMin > nextMax) {
+      return res.status(400).json({ error: 'target_min cannot exceed target_max' });
+    }
+    const updated = store.updateParameter(existing.id, parsed.data);
+    res.json({ parameter: updated });
+  });
+
+  router.delete('/parameters/:idOrKey', (req, res) => {
+    const deleted = store.deleteParameter(req.params.idOrKey);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Parameter not found' });
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/readings', (req, res) => {
+    try {
+      const readings = store.listReadings({
+        parameter: req.query.parameter,
+        start: req.query.start,
+        end: req.query.end,
+        limit: req.query.limit ? Number(req.query.limit) : 200,
+        offset: req.query.offset ? Number(req.query.offset) : 0,
+        order: req.query.order || 'desc',
+      });
+      res.json({ readings });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/readings', (req, res) => {
+    const parsed = readingCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid reading payload', details: parsed.error.flatten() });
+    }
+    const body = parsed.data;
+    const readings = Array.isArray(body.readings) ? [...body.readings] : [];
+    if (body.parameter !== undefined && body.value !== undefined) {
+      readings.push({ parameter: body.parameter, value: body.value });
+    }
+
+    try {
+      const inserted = store.logReadings({
+        readings,
+        values: body.values,
+        measured_at: body.measured_at,
+        note: body.note,
+        source: body.source || 'api',
+      });
+      res.status(201).json({ readings: inserted, count: inserted.length });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/readings/:id', (req, res) => {
+    const parsed = readingUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid reading update', details: parsed.error.flatten() });
+    }
+    try {
+      const updated = store.updateReading(req.params.id, parsed.data);
+      if (!updated) {
+        return res.status(404).json({ error: 'Reading not found' });
+      }
+      res.json({ reading: updated });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/readings/:id', (req, res) => {
+    const deleted = store.deleteReading(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Reading not found' });
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/history', (req, res) => {
+    try {
+      const history = store.getHistory({
+        parameter: req.query.parameter,
+        days: req.query.days ? Number(req.query.days) : undefined,
+        start: req.query.start,
+        end: req.query.end,
+        limit: req.query.limit ? Number(req.query.limit) : 500,
+      });
+      res.json(history);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/export', (req, res) => {
+    const format = String(req.query.format || 'json').toLowerCase();
+    const settings = store.getSettings();
+    const parameters = store.listParameters({ trackedOnly: false });
+    const readings = store.listReadings({ limit: 5000, order: 'desc' });
+
+    if (format === 'csv') {
+      const escapeCsv = (val) => {
+        const s = val === null || val === undefined ? '' : String(val);
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const header = ['id', 'measured_at', 'parameter_key', 'parameter_name', 'value', 'unit', 'status', 'note', 'source'];
+      const lines = [header.join(',')];
+      for (const r of readings) {
+        lines.push(
+          [
+            r.id,
+            r.measured_at,
+            r.parameter_key,
+            r.parameter_name,
+            r.value,
+            r.unit,
+            r.status,
+            r.note || '',
+            r.source,
+          ]
+            .map(escapeCsv)
+            .join(',')
+        );
+      }
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="reeflog-readings.csv"');
+      return res.send(lines.join('\n'));
+    }
+
+    res.setHeader('Content-Disposition', 'attachment; filename="reeflog-backup.json"');
+    res.json({
+      exported_at: new Date().toISOString(),
+      settings,
+      parameters,
+      readings,
+      maintenance_tasks: store.listMaintenanceTasks(),
+      maintenance_logs: store.listMaintenanceLogs({ limit: 2000 }),
+      dosing_channels: store.listDosingChannels(),
+      dosing_logs: store.listDosingLogs({ limit: 2000 }),
+      livestock: store.listLivestock(),
+    });
+  });
+
+  // --- Events ---
+  router.get('/events', (req, res) => {
+    try {
+      const events = store.getEvents({
+        start: req.query.start,
+        end: req.query.end,
+        parameter: req.query.parameter,
+      });
+      res.json({ events });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // --- Maintenance ---
+  router.get('/maintenance/tasks', (req, res) => {
+    const activeOnly = req.query.active === 'true';
+    res.json({ tasks: store.listMaintenanceTasks({ activeOnly }) });
+  });
+
+  router.post('/maintenance/tasks', (req, res) => {
+    const parsed = maintenanceTaskCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid maintenance task payload', details: parsed.error.flatten() });
+    }
+    try {
+      const task = store.createMaintenanceTask(parsed.data);
+      res.status(201).json({ task });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/maintenance/tasks/:id', (req, res) => {
+    const parsed = maintenanceTaskUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid maintenance task update', details: parsed.error.flatten() });
+    }
+    try {
+      const task = store.updateMaintenanceTask(req.params.id, parsed.data);
+      if (!task) return res.status(404).json({ error: 'Maintenance task not found' });
+      res.json({ task });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/maintenance/tasks/:id', (req, res) => {
+    const ok = store.deleteMaintenanceTask(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Maintenance task not found' });
+    res.json({ ok: true });
+  });
+
+  router.post('/maintenance/tasks/:id/complete', (req, res) => {
+    const parsed = maintenanceCompleteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid completion payload', details: parsed.error.flatten() });
+    }
+    try {
+      const result = store.completeMaintenanceTask(req.params.id, parsed.data);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(err.message.includes('not found') ? 404 : 400).json({ error: err.message });
+    }
+  });
+
+  router.get('/maintenance/logs', (req, res) => {
+    try {
+      const logs = store.listMaintenanceLogs({
+        limit: req.query.limit ? Number(req.query.limit) : 200,
+        start: req.query.start,
+        end: req.query.end,
+      });
+      res.json({ logs });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/maintenance/logs', (req, res) => {
+    const parsed = maintenanceCompleteSchema.safeParse(req.body);
+    if (!parsed.success || !parsed.data.title) {
+      return res.status(400).json({ error: 'Title is required for ad-hoc maintenance log' });
+    }
+    try {
+      const result = store.completeMaintenanceTask(null, parsed.data);
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/maintenance/logs/:id', (req, res) => {
+    const ok = store.deleteMaintenanceLog(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Maintenance log not found' });
+    res.json({ ok: true });
+  });
+
+  // --- Automated Dosing Channels & Change History ---
+  router.get('/dosing/channels', (req, res) => {
+    const activeOnly = req.query.active === 'true';
+    res.json({ channels: store.listDosingChannels({ activeOnly }) });
+  });
+
+  router.post('/dosing/channels', (req, res) => {
+    const parsed = dosingChannelCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid dosing channel payload', details: parsed.error.flatten() });
+    }
+    try {
+      const channel = store.createDosingChannel(parsed.data, {
+        source: parsed.data.source || 'api',
+      });
+      res.status(201).json({ channel });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/dosing/channels/:id', (req, res) => {
+    const parsed = dosingChannelUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid dosing channel update', details: parsed.error.flatten() });
+    }
+    try {
+      const result = store.updateDosingChannel(req.params.id, parsed.data, {
+        source: parsed.data.source || 'api',
+      });
+      if (!result) return res.status(404).json({ error: 'Dosing channel not found' });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/dosing/channels/:id', (req, res) => {
+    const ok = store.deleteDosingChannel(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Dosing channel not found' });
+    res.json({ ok: true });
+  });
+
+  router.get('/dosing/logs', (req, res) => {
+    try {
+      const logs = store.listDosingLogs({
+        channel_id: req.query.channel_id,
+        parameter: req.query.parameter,
+        limit: req.query.limit ? Number(req.query.limit) : 200,
+        start: req.query.start,
+        end: req.query.end,
+      });
+      res.json({ logs });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/dosing/logs/:id', (req, res) => {
+    const ok = store.deleteDosingLog(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Dosing log not found' });
+    res.json({ ok: true });
+  });
+
+  // --- Livestock ---
+  router.get('/livestock', (req, res) => {
+    res.json({
+      livestock: store.listLivestock({
+        category: req.query.category,
+        status: req.query.status,
+      }),
+    });
+  });
+
+  router.post('/livestock', (req, res) => {
+    const parsed = livestockCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid livestock payload', details: parsed.error.flatten() });
+    }
+    try {
+      const item = store.createLivestock(parsed.data);
+      res.status(201).json({ item });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/livestock/:id', (req, res) => {
+    const parsed = livestockUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid livestock update', details: parsed.error.flatten() });
+    }
+    try {
+      const item = store.updateLivestock(req.params.id, parsed.data);
+      if (!item) return res.status(404).json({ error: 'Livestock item not found' });
+      res.json({ item });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/livestock/:id', (req, res) => {
+    const ok = store.deleteLivestock(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Livestock item not found' });
+    res.json({ ok: true });
+  });
+
+  return router;
+}

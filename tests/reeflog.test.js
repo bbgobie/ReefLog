@@ -1,0 +1,341 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createServer } from '../server/index.js';
+
+async function startTestServer(options = {}) {
+  const { app, store } = createServer({ dbPath: ':memory:', ...options });
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  return {
+    baseUrl,
+    store,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => {
+          store.close();
+          resolve();
+        });
+      }),
+  };
+}
+
+test('REST API supports partial logging, target configuration, history, and export', async () => {
+  const srv = await startTestServer();
+  try {
+    // 1. Health & built frontend
+    const healthRes = await fetch(`${srv.baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.ok, true);
+
+    const htmlRes = await fetch(`${srv.baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /ReefLog/);
+
+    // 2. Partial reading log (only alkalinity and nitrate)
+    const logRes = await fetch(`${srv.baseUrl}/api/readings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        measured_at: '2026-12-01T18:00:00.000Z',
+        note: 'Hanna test',
+        values: {
+          alkalinity: 8.4,
+          nitrate: 20.5, // above default max 15.0 -> high
+          calcium: null, // omitted
+        },
+      }),
+    });
+    assert.equal(logRes.status, 201);
+    const logged = await logRes.json();
+    assert.equal(logged.count, 2);
+    assert.equal(logged.readings[0].status, 'in_range');
+    assert.equal(logged.readings[1].status, 'high');
+
+    // 3. Summary shows default tracked parameters and latest values
+    const sumRes = await fetch(`${srv.baseUrl}/api/summary`);
+    assert.equal(sumRes.status, 200);
+    const sum = await sumRes.json();
+    assert.deepEqual(
+      sum.parameters.map((p) => p.parameter.key),
+      ['alkalinity', 'calcium', 'phosphate', 'nitrate', 'magnesium']
+    );
+    const alkItem = sum.parameters.find((p) => p.parameter.key === 'alkalinity');
+    const calItem = sum.parameters.find((p) => p.parameter.key === 'calcium');
+    assert.equal(alkItem.latest_reading.value, 8.4);
+    assert.equal(alkItem.status, 'in_range');
+    assert.equal(calItem.latest_reading, null);
+    assert.equal(calItem.status, 'no_data');
+
+    // 4. Update parameter target range and tracked toggle
+    const patchRes = await fetch(`${srv.baseUrl}/api/parameters/nitrate`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_min: 5.0, target_max: 25.0 }),
+    });
+    assert.equal(patchRes.status, 200);
+
+    // Create custom parameter
+    const customRes = await fetch(`${srv.baseUrl}/api/parameters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Strontium',
+        unit: 'ppm',
+        target_min: 8,
+        target_max: 12,
+        decimals: 1,
+      }),
+    });
+    assert.equal(customRes.status, 201);
+    const customParam = await customRes.json();
+    assert.equal(customParam.parameter.key, 'strontium');
+
+    // 5. History reflects updated target range and dates
+    const histRes = await fetch(`${srv.baseUrl}/api/history?parameter=nitrate`);
+    assert.equal(histRes.status, 200);
+    const hist = await histRes.json();
+    assert.equal(hist.series.length, 1);
+    assert.equal(hist.series[0].stats.latest_status, 'in_range');
+    assert.equal(hist.series[0].readings[0].measured_at, '2026-12-01T18:00:00.000Z');
+
+    // 6. Update & delete reading
+    const readingId = logged.readings[0].id;
+    const updRes = await fetch(`${srv.baseUrl}/api/readings/${readingId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value: 8.7, note: 'Corrected reading' }),
+    });
+    assert.equal(updRes.status, 200);
+    const updData = await updRes.json();
+    assert.equal(updData.reading.value, 8.7);
+    assert.equal(updData.reading.note, 'Corrected reading');
+
+    const delRes = await fetch(`${srv.baseUrl}/api/readings/${readingId}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+
+    // 7. CSV export
+    const csvRes = await fetch(`${srv.baseUrl}/api/export?format=csv`);
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.match(csvText, /nitrate,Nitrate,20\.5,ppm/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('API key protection blocks unauthenticated requests when REEFLOG_API_KEY is set', async () => {
+  const srv = await startTestServer({ apiKey: 'secret-reef-key' });
+  try {
+    // Health stays open for Docker HEALTHCHECK
+    const healthRes = await fetch(`${srv.baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+
+    const unauthRes = await fetch(`${srv.baseUrl}/api/summary`);
+    assert.equal(unauthRes.status, 401);
+
+    const authRes = await fetch(`${srv.baseUrl}/api/summary`, {
+      headers: { 'X-API-Key': 'secret-reef-key' },
+    });
+    assert.equal(authRes.status, 200);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('MCP Streamable HTTP server exposes tools and resources to AI clients', async () => {
+  const srv = await startTestServer();
+  const client = new Client({ name: 'reeflog-test-client', version: '1.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(`${srv.baseUrl}/mcp`));
+
+  try {
+    await client.connect(transport);
+
+    const toolsList = await client.listTools();
+    const toolNames = toolsList.tools.map((t) => t.name);
+    assert.ok(toolNames.includes('get_tank_summary'));
+    assert.ok(toolNames.includes('log_parameters'));
+    assert.ok(toolNames.includes('get_parameter_history'));
+    assert.ok(toolNames.includes('configure_parameter'));
+
+    // Log partial parameters via MCP
+    const logResult = await client.callTool({
+      name: 'log_parameters',
+      arguments: {
+        values: { alkalinity: 8.8, phosphate: 0.04 },
+        measured_at: '2026-12-05T15:30:00.000Z',
+        note: 'Logged by AI assistant',
+      },
+    });
+    const parsedLog = JSON.parse(logResult.content[0].text);
+    assert.equal(parsedLog.logged_count, 2);
+    assert.equal(parsedLog.readings[0].source, 'mcp');
+
+    // Configure target range via MCP
+    const cfgResult = await client.callTool({
+      name: 'configure_parameter',
+      arguments: {
+        parameter: 'ammonia',
+        tracked: true,
+      },
+    });
+    const parsedCfg = JSON.parse(cfgResult.content[0].text);
+    assert.equal(parsedCfg.updated.tracked, true);
+
+    // Pull history via MCP
+    const histResult = await client.callTool({
+      name: 'get_parameter_history',
+      arguments: { parameter: 'alkalinity' },
+    });
+    const parsedHist = JSON.parse(histResult.content[0].text);
+    assert.equal(parsedHist.series[0].stats.latest_value, 8.8);
+    assert.equal(parsedHist.series[0].stats.in_range_percent, 100);
+
+    // Read MCP resource
+    const resList = await client.listResources();
+    assert.ok(resList.resources.some((r) => r.uri === 'reeflog://summary'));
+    const summaryRes = await client.readResource({ uri: 'reeflog://summary' });
+    const summaryJson = JSON.parse(summaryRes.contents[0].text);
+    assert.equal(summaryJson.total_readings, 2);
+
+    // Maintenance, Dosing, and Livestock via MCP
+    const maintList = await client.callTool({ name: 'list_maintenance_tasks', arguments: {} });
+    const parsedMaint = JSON.parse(maintList.content[0].text);
+    assert.ok(parsedMaint.tasks.length >= 3);
+
+    const compRes = await client.callTool({
+      name: 'complete_maintenance_task',
+      arguments: {
+        task_id: parsedMaint.tasks[0].id,
+        details: '15% change',
+      },
+    });
+    const parsedComp = JSON.parse(compRes.content[0].text);
+    assert.equal(parsedComp.log.details, '15% change');
+
+    const doserCreate = await client.callTool({
+      name: 'set_dosing_channel',
+      arguments: {
+        name: 'Alk Doser',
+        supplement: 'BRS Soda Ash',
+        parameter_key: 'alkalinity',
+        daily_amount: 20,
+        unit: 'mL/day',
+      },
+    });
+    const createdCh = JSON.parse(doserCreate.content[0].text).channel;
+    assert.equal(createdCh.daily_amount, 20);
+
+    const doserUpdate = await client.callTool({
+      name: 'set_dosing_channel',
+      arguments: {
+        channel_id: createdCh.id,
+        daily_amount: 24,
+        note: 'Bumped dose after SPS growth',
+      },
+    });
+    const updatedCh = JSON.parse(doserUpdate.content[0].text);
+    assert.equal(updatedCh.logged_change.previous_amount, 20);
+    assert.equal(updatedCh.logged_change.new_amount, 24);
+
+    const liveRes = await client.callTool({
+      name: 'add_livestock',
+      arguments: {
+        name: 'Gold Torch Coral',
+        category: 'coral',
+        placement: 'Mid flow',
+      },
+    });
+    const liveItem = JSON.parse(liveRes.content[0].text).item;
+    assert.equal(liveItem.name, 'Gold Torch Coral');
+  } finally {
+    await transport.close().catch(() => {});
+    await client.close().catch(() => {});
+    await srv.close();
+  }
+});
+
+test('Maintenance, automated dosing, livestock, and chart event markers work via REST API', async () => {
+  const srv = await startTestServer();
+  try {
+    // Create doser channel & change its setting
+    const chRes = await fetch(`${srv.baseUrl}/api/dosing/channels`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Calcium Doser',
+        supplement: 'BRS Calcium Chloride',
+        parameter_key: 'calcium',
+        daily_amount: 18,
+        changed_at: '2026-12-02T10:00:00.000Z',
+      }),
+    });
+    assert.equal(chRes.status, 201);
+    const { channel } = await chRes.json();
+
+    const updChRes = await fetch(`${srv.baseUrl}/api/dosing/channels/${channel.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        daily_amount: 22,
+        changed_at: '2026-12-05T10:00:00.000Z',
+        note: 'Calcium dipped to 395',
+      }),
+    });
+    assert.equal(updChRes.status, 200);
+
+    // Create & complete a maintenance task
+    const taskRes = await fetch(`${srv.baseUrl}/api/maintenance/tasks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Swap GFO', category: 'filtration', interval_days: 21 }),
+    });
+    assert.equal(taskRes.status, 201);
+    const { task } = await taskRes.json();
+
+    const compRes = await fetch(`${srv.baseUrl}/api/maintenance/tasks/${task.id}/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ completed_at: '2026-12-04T12:00:00.000Z', details: '1/2 cup' }),
+    });
+    assert.equal(compRes.status, 201);
+
+    // Add livestock
+    const liveRes = await fetch(`${srv.baseUrl}/api/livestock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Midas Blenny',
+        category: 'fish',
+        acquired_at: '2026-12-03T16:00:00.000Z',
+        status: 'quarantine',
+      }),
+    });
+    assert.equal(liveRes.status, 201);
+
+    // History returns unified chronological chart events scoped properly
+    const histRes = await fetch(`${srv.baseUrl}/api/history?parameter=calcium`);
+    assert.equal(histRes.status, 200);
+    const hist = await histRes.json();
+    assert.equal(hist.events.length, 4); // 2 calcium dosing logs + 1 maintenance + 1 livestock
+    assert.deepEqual(
+      hist.events.map((e) => e.type),
+      ['dosing', 'livestock', 'maintenance', 'dosing']
+    );
+
+    // Alkalinity history excludes calcium-specific dosing events
+    const alkHistRes = await fetch(`${srv.baseUrl}/api/history?parameter=alkalinity`);
+    const alkHist = await alkHistRes.json();
+    assert.equal(alkHist.events.length, 2); // maintenance + livestock only
+  } finally {
+    await srv.close();
+  }
+});

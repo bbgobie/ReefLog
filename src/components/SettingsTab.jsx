@@ -1,0 +1,544 @@
+import { useEffect, useState } from 'react';
+import { Check, Copy, Plus, Save, Trash2 } from 'lucide-react';
+import { api } from '../api.js';
+
+const PRESET_COLORS = [
+  '#06b6d4',
+  '#3b82f6',
+  '#a855f7',
+  '#ec4899',
+  '#10b981',
+  '#eab308',
+  '#f97316',
+  '#14b8a6',
+  '#ef4444',
+];
+
+export function SettingsTab({ settings, parameters, onDataChanged }) {
+  const [tankForm, setTankForm] = useState({
+    tank_name: settings.tank_name || 'My Reef Tank',
+    tank_volume: settings.tank_volume || '',
+    tank_notes: settings.tank_notes || '',
+  });
+  const [paramDrafts, setParamDrafts] = useState({});
+  const [newParam, setNewParam] = useState({
+    name: '',
+    unit: 'ppm',
+    target_min: '',
+    target_max: '',
+    decimals: 1,
+    color: '#06b6d4',
+  });
+  const [statusMsg, setStatusMsg] = useState('');
+  const [error, setError] = useState('');
+  const [copiedId, setCopiedId] = useState('');
+
+  useEffect(() => {
+    setTankForm({
+      tank_name: settings.tank_name || 'My Reef Tank',
+      tank_volume: settings.tank_volume || '',
+      tank_notes: settings.tank_notes || '',
+    });
+  }, [settings]);
+
+  useEffect(() => {
+    const drafts = {};
+    for (const p of parameters) {
+      drafts[p.id] = {
+        name: p.name,
+        unit: p.unit,
+        target_min: p.target_min ?? '',
+        target_max: p.target_max ?? '',
+        decimals: p.decimals,
+        tracked: p.tracked,
+        color: p.color,
+      };
+    }
+    setParamDrafts(drafts);
+  }, [parameters]);
+
+  const flashSuccess = (msg) => {
+    setError('');
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg(''), 3000);
+  };
+
+  const saveTankSettings = async (e) => {
+    e.preventDefault();
+    try {
+      await api.updateSettings(tankForm);
+      onDataChanged();
+      flashSuccess('Tank settings saved');
+    } catch (err) {
+      setError(err.message || 'Failed to save tank settings');
+    }
+  };
+
+  const handleToggleTracked = async (param) => {
+    try {
+      await api.updateParameter(param.id, { tracked: !param.tracked });
+      onDataChanged();
+      flashSuccess(`${param.name} ${!param.tracked ? 'enabled' : 'disabled'}`);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleSaveParam = async (param) => {
+    const draft = paramDrafts[param.id];
+    if (!draft) return;
+    const minVal = draft.target_min === '' ? null : Number(draft.target_min);
+    const maxVal = draft.target_max === '' ? null : Number(draft.target_max);
+    if (minVal !== null && maxVal !== null && minVal > maxVal) {
+      setError(`${param.name}: target min cannot exceed target max`);
+      return;
+    }
+    try {
+      await api.updateParameter(param.id, {
+        name: draft.name,
+        unit: draft.unit,
+        target_min: minVal,
+        target_max: maxVal,
+        decimals: Number(draft.decimals),
+        color: draft.color,
+      });
+      onDataChanged();
+      flashSuccess(`Saved ${draft.name}`);
+    } catch (err) {
+      setError(err.message || 'Failed to update parameter');
+    }
+  };
+
+  const handleCreateParam = async (e) => {
+    e.preventDefault();
+    if (!newParam.name.trim()) return;
+    const minVal = newParam.target_min === '' ? null : Number(newParam.target_min);
+    const maxVal = newParam.target_max === '' ? null : Number(newParam.target_max);
+    if (minVal !== null && maxVal !== null && minVal > maxVal) {
+      setError('Target min cannot exceed target max');
+      return;
+    }
+    try {
+      await api.createParameter({
+        name: newParam.name.trim(),
+        unit: newParam.unit.trim(),
+        target_min: minVal,
+        target_max: maxVal,
+        decimals: Number(newParam.decimals),
+        color: newParam.color,
+        tracked: true,
+      });
+      setNewParam({
+        name: '',
+        unit: 'ppm',
+        target_min: '',
+        target_max: '',
+        decimals: 1,
+        color: '#06b6d4',
+      });
+      onDataChanged();
+      flashSuccess('Custom parameter added');
+    } catch (err) {
+      setError(err.message || 'Failed to add parameter');
+    }
+  };
+
+  const handleDeleteParam = async (param) => {
+    if (!window.confirm(`Delete "${param.name}" and all of its readings?`)) return;
+    try {
+      await api.deleteParameter(param.id);
+      onDataChanged();
+      flashSuccess(`Deleted ${param.name}`);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://synology-nas:3000';
+  const mcpConfigSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        reeflog: {
+          url: `${origin}/mcp`,
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  const curlSnippet = `curl -X POST ${origin}/api/readings \\
+  -H "Content-Type: application/json" \\
+  -d '{"note":"Hanna test","values":{"alkalinity":8.5,"nitrate":6.0}}'`;
+
+  const copyText = (id, text) => {
+    navigator.clipboard?.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(''), 1800);
+  };
+
+  return (
+    <div className="space-y-6">
+      {(statusMsg || error) && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-sm ${
+            error
+              ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+              : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+          }`}
+        >
+          {error || statusMsg}
+        </div>
+      )}
+
+      {/* Tank Profile */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/65 p-5">
+        <h2 className="text-base font-semibold text-white">Tank Profile</h2>
+        <p className="mb-4 text-xs text-slate-400">
+          Customize your display name and tank details.
+        </p>
+        <form onSubmit={saveTankSettings} className="grid gap-4 sm:grid-cols-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">Tank Name</label>
+            <input
+              type="text"
+              value={tankForm.tank_name}
+              onChange={(e) => setTankForm((f) => ({ ...f, tank_name: e.target.value }))}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              Volume (optional)
+            </label>
+            <input
+              type="text"
+              value={tankForm.tank_volume}
+              onChange={(e) => setTankForm((f) => ({ ...f, tank_volume: e.target.value }))}
+              placeholder="e.g. 90 gal / 340L"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-end">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2 text-sm font-semibold text-white hover:bg-cyan-500"
+            >
+              <Save className="h-4 w-4" />
+              Save Tank Info
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Parameter Tracking & Target Ranges */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/65 p-5">
+        <h2 className="text-base font-semibold text-white">
+          Tracked Parameters & Target Ranges
+        </h2>
+        <p className="mb-4 text-xs text-slate-400">
+          Choose which parameters appear on your dashboard and log form, and set each parameter&apos;s target min/max range.
+        </p>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-800 text-xs uppercase tracking-wider text-slate-400">
+              <tr>
+                <th className="px-3 py-2.5">Track</th>
+                <th className="px-3 py-2.5">Parameter</th>
+                <th className="px-3 py-2.5">Unit</th>
+                <th className="px-3 py-2.5">Target Min</th>
+                <th className="px-3 py-2.5">Target Max</th>
+                <th className="px-3 py-2.5">Decimals</th>
+                <th className="px-3 py-2.5">Color</th>
+                <th className="px-3 py-2.5 text-right">Save</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {parameters.map((p) => {
+                const draft = paramDrafts[p.id] || {};
+                return (
+                  <tr key={p.id} className="hover:bg-slate-800/30">
+                    <td className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleTracked(p)}
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition ${
+                          p.tracked ? 'bg-cyan-500' : 'bg-slate-700'
+                        }`}
+                        title={p.tracked ? 'Tracking enabled' : 'Tracking disabled'}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                            p.tracked ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="text"
+                        value={draft.name ?? p.name}
+                        onChange={(e) =>
+                          setParamDrafts((d) => ({
+                            ...d,
+                            [p.id]: { ...d[p.id], name: e.target.value },
+                          }))
+                        }
+                        className="w-36 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-sm text-white"
+                      />
+                      <div className="mt-0.5 text-[10px] text-slate-500">key: {p.key}</div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="text"
+                        value={draft.unit ?? p.unit}
+                        onChange={(e) =>
+                          setParamDrafts((d) => ({
+                            ...d,
+                            [p.id]: { ...d[p.id], unit: e.target.value },
+                          }))
+                        }
+                        className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white"
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="number"
+                        step="any"
+                        value={draft.target_min ?? ''}
+                        onChange={(e) =>
+                          setParamDrafts((d) => ({
+                            ...d,
+                            [p.id]: { ...d[p.id], target_min: e.target.value },
+                          }))
+                        }
+                        className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white"
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="number"
+                        step="any"
+                        value={draft.target_max ?? ''}
+                        onChange={(e) =>
+                          setParamDrafts((d) => ({
+                            ...d,
+                            [p.id]: { ...d[p.id], target_max: e.target.value },
+                          }))
+                        }
+                        className="w-24 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white"
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={4}
+                        value={draft.decimals ?? p.decimals}
+                        onChange={(e) =>
+                          setParamDrafts((d) => ({
+                            ...d,
+                            [p.id]: { ...d[p.id], decimals: e.target.value },
+                          }))
+                        }
+                        className="w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-white"
+                      />
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <input
+                        type="color"
+                        value={draft.color || p.color}
+                        onChange={(e) =>
+                          setParamDrafts((d) => ({
+                            ...d,
+                            [p.id]: { ...d[p.id], color: e.target.value },
+                          }))
+                        }
+                        className="h-8 w-10 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0.5"
+                      />
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveParam(p)}
+                          className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-cyan-300 hover:border-cyan-500 hover:text-white"
+                        >
+                          Save
+                        </button>
+                        {!p.is_builtin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteParam(p)}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-400"
+                            title="Delete custom parameter"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Add Custom Parameter */}
+        <form
+          onSubmit={handleCreateParam}
+          className="mt-5 rounded-xl border border-dashed border-slate-700 bg-slate-950/50 p-4"
+        >
+          <div className="mb-3 text-xs font-semibold uppercase tracking-wider text-cyan-400">
+            Add Custom Parameter
+          </div>
+          <div className="grid gap-3 sm:grid-cols-6">
+            <input
+              type="text"
+              required
+              placeholder="Name (e.g. Strontium)"
+              value={newParam.name}
+              onChange={(e) => setNewParam((p) => ({ ...p, name: e.target.value }))}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white placeholder-slate-500 sm:col-span-2"
+            />
+            <input
+              type="text"
+              placeholder="Unit (e.g. ppm)"
+              value={newParam.unit}
+              onChange={(e) => setNewParam((p) => ({ ...p, unit: e.target.value }))}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
+            />
+            <input
+              type="number"
+              step="any"
+              placeholder="Target Min"
+              value={newParam.target_min}
+              onChange={(e) => setNewParam((p) => ({ ...p, target_min: e.target.value }))}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
+            />
+            <input
+              type="number"
+              step="any"
+              placeholder="Target Max"
+              value={newParam.target_max}
+              onChange={(e) => setNewParam((p) => ({ ...p, target_max: e.target.value }))}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-white"
+            />
+            <div className="flex items-center gap-2">
+              <select
+                value={newParam.color}
+                onChange={(e) => setNewParam((p) => ({ ...p, color: e.target.value }))}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-sm text-white"
+                style={{ color: newParam.color }}
+              >
+                {PRESET_COLORS.map((c) => (
+                  <option key={c} value={c}>
+                    ● {c}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-cyan-500"
+              >
+                <Plus className="h-4 w-4" />
+                Add
+              </button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      {/* AI / MCP & API Integration */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/65 p-5">
+        <h2 className="text-base font-semibold text-white">AI MCP & REST API Endpoints</h2>
+        <p className="mb-4 text-xs text-slate-400">
+          Connect any AI assistant (Claude Desktop, Cursor, Antigravity, etc.) or automation script directly to your Synology container.
+        </p>
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-cyan-400">
+                MCP Client Config (Streamable HTTP)
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText('mcp', mcpConfigSnippet)}
+                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white"
+              >
+                {copiedId === 'mcp' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> Copy
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="overflow-x-auto text-xs text-slate-300">{mcpConfigSnippet}</pre>
+            <div className="mt-3 space-y-1 text-[11px] text-slate-400">
+              <div>
+                Legacy SSE endpoint: <code className="text-cyan-300">{origin}/mcp/sse</code>
+              </div>
+              <div>
+                Tools: <code>get_tank_summary</code>, <code>log_parameters</code>,{' '}
+                <code>get_parameter_history</code>, <code>configure_parameter</code>,{' '}
+                <code>list_maintenance_tasks</code>, <code>complete_maintenance_task</code>,{' '}
+                <code>list_dosing_channels</code>, <code>set_dosing_channel</code>,{' '}
+                <code>list_livestock</code>, <code>add_livestock</code>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-cyan-400">
+                REST API Example (Partial Update)
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText('curl', curlSnippet)}
+                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white"
+              >
+                {copiedId === 'curl' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-400" /> Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" /> Copy
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="overflow-x-auto text-xs text-slate-300">{curlSnippet}</pre>
+            <div className="mt-3 space-y-1 text-[11px] text-slate-400">
+              <div>
+                Summary: <code className="text-cyan-300">GET {origin}/api/summary</code>
+              </div>
+              <div>
+                History: <code className="text-cyan-300">GET {origin}/api/history?days=30</code>
+              </div>
+              <div>
+                OpenAPI Spec:{' '}
+                <a
+                  href="/api/openapi.json"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-cyan-300 underline"
+                >
+                  {origin}/api/openapi.json
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

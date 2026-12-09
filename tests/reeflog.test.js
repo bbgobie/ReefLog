@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from '../server/index.js';
@@ -148,6 +151,77 @@ test('API key protection blocks unauthenticated requests when REEFLOG_API_KEY is
     assert.equal(authRes.status, 200);
   } finally {
     await srv.close();
+  }
+});
+
+test('SQLite backups can be configured, downloaded, retained, and restored', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'reeflog-backup-test-'));
+  const backupDirectory = path.join(directory, 'backups');
+  const srv = await startTestServer({
+    dbPath: path.join(directory, 'reeflog.db'),
+    backupDirectory,
+  });
+  try {
+    const initialRes = await fetch(`${srv.baseUrl}/api/backups`);
+    const initial = await initialRes.json();
+    assert.equal(initial.settings.backup_interval_days, 1);
+    assert.equal(initial.settings.backup_retention_days, 14);
+    assert.equal(initial.backups.length, 1);
+
+    const expiredPath = path.join(backupDirectory, initial.backups[0].filename);
+    const expiredAt = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(expiredPath, expiredAt, expiredAt);
+
+    const settingsRes = await fetch(`${srv.baseUrl}/api/backups/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup_interval_days: 2, backup_retention_days: 1 }),
+    });
+    assert.equal(settingsRes.status, 200);
+    const invalidSettingsRes = await fetch(`${srv.baseUrl}/api/backups/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup_interval_days: 0, backup_retention_days: 1 }),
+    });
+    assert.equal(invalidSettingsRes.status, 400);
+
+    const readingRes = await fetch(`${srv.baseUrl}/api/readings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: { alkalinity: 8.6 } }),
+    });
+    const { readings } = await readingRes.json();
+
+    const createdRes = await fetch(`${srv.baseUrl}/api/backups`, { method: 'POST' });
+    assert.equal(createdRes.status, 201);
+    const { backup } = await createdRes.json();
+    const backupsRes = await fetch(`${srv.baseUrl}/api/backups`);
+    const backupStatus = await backupsRes.json();
+    assert.equal(backupStatus.settings.backup_interval_days, 2);
+    assert.equal(backupStatus.settings.backup_retention_days, 1);
+    assert.equal(backupStatus.backups.length, 1);
+    assert.equal(backupStatus.backups[0].filename, backup.filename);
+
+    const downloadRes = await fetch(
+      `${srv.baseUrl}/api/backups/${encodeURIComponent(backup.filename)}/download`
+    );
+    assert.equal(downloadRes.status, 200);
+    const downloaded = Buffer.from(await downloadRes.arrayBuffer());
+    assert.equal(downloaded.subarray(0, 15).toString(), 'SQLite format 3');
+
+    await fetch(`${srv.baseUrl}/api/readings/${readings[0].id}`, { method: 'DELETE' });
+    const restoreRes = await fetch(
+      `${srv.baseUrl}/api/backups/${encodeURIComponent(backup.filename)}/restore`,
+      { method: 'POST' }
+    );
+    assert.equal(restoreRes.status, 200);
+    const restoredRes = await fetch(`${srv.baseUrl}/api/readings?parameter=alkalinity`);
+    const restored = await restoredRes.json();
+    assert.equal(restored.readings.length, 1);
+    assert.equal(restored.readings[0].value, 8.6);
+  } finally {
+    await srv.close();
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 

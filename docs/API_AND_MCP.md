@@ -59,6 +59,11 @@ If `REEFLOG_API_KEY` is configured, include either:
 - `GET /api/history?parameter=alkalinity&days=30`
 - `GET /api/events?parameter=alkalinity&start=...&end=...`
 - `GET /api/export?format=json|csv`
+- `GET /api/backups` — list snapshots and current schedule settings
+- `POST /api/backups` — create a snapshot immediately
+- `PATCH /api/backups/settings` — set `backup_interval_days` (1–365) and `backup_retention_days` (1–3650)
+- `GET /api/backups/:filename/download` — download a managed snapshot
+- `POST /api/backups/:filename/restore` — restore a managed snapshot
 
 #### Example: Log Partial Parameters
 ```bash
@@ -73,6 +78,14 @@ curl -X POST http://localhost:3000/api/readings \
     }
   }'
 ```
+
+Backups run daily and are retained for 14 days by default. Configure the schedule in **Settings** or with:
+```bash
+curl -X PATCH http://localhost:3000/api/backups/settings \
+  -H "Content-Type: application/json" \
+  -d '{"backup_interval_days":1,"backup_retention_days":14}'
+```
+Snapshots are written to `/data/backups/` (next to the database file). Restore replaces the current database contents; create and download a fresh backup first if you need to preserve the current state.
 
 ### Maintenance
 - `GET /api/maintenance/tasks?active=true`

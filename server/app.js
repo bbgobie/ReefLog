@@ -60,6 +60,11 @@ const settingsUpdateSchema = z.object({
   tank_notes: z.string().max(1000).optional(),
 });
 
+const backupSettingsSchema = z.object({
+  backup_interval_days: z.number().int().min(1).max(365),
+  backup_retention_days: z.number().int().min(1).max(3650),
+});
+
 const maintenanceTaskCreateSchema = z.object({
   title: z.string().min(1).max(120),
   category: z.string().max(40).optional().default('general'),
@@ -215,11 +220,24 @@ export function buildOpenApiSpec(baseUrl = '') {
       '/api/events': {
         get: { summary: 'List chronological timeline events for chart markers', responses: { 200: { description: 'Events' } } },
       },
+      '/api/backups': {
+        get: { summary: 'List SQLite backups and backup schedule settings', responses: { 200: { description: 'Backup status' } } },
+        post: { summary: 'Create a SQLite backup immediately', responses: { 201: { description: 'Created backup' } } },
+      },
+      '/api/backups/settings': {
+        patch: { summary: 'Update backup frequency and retention days', responses: { 200: { description: 'Updated settings' } } },
+      },
+      '/api/backups/{filename}/download': {
+        get: { summary: 'Download a SQLite backup file', responses: { 200: { description: 'SQLite database file' } } },
+      },
+      '/api/backups/{filename}/restore': {
+        post: { summary: 'Restore data from a SQLite backup', responses: { 200: { description: 'Backup restored' } } },
+      },
     },
   };
 }
 
-export function createApiRouter(store) {
+export function createApiRouter(store, backups) {
   const router = express.Router();
 
   router.get('/health', (_req, res) => {
@@ -248,6 +266,46 @@ export function createApiRouter(store) {
     }
     const settings = store.updateSettings(parsed.data);
     res.json({ settings });
+  });
+
+  router.get('/backups', (_req, res) => {
+    res.json(backups.getStatus());
+  });
+
+  router.patch('/backups/settings', (req, res) => {
+    const parsed = backupSettingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid backup settings', details: parsed.error.flatten() });
+    }
+    store.updateSettings(parsed.data);
+    res.json(backups.getStatus());
+  });
+
+  router.post('/backups', (_req, res) => {
+    try {
+      res.status(201).json({ backup: backups.createBackup() });
+    } catch (err) {
+      console.error('Manual ReefLog backup failed:', err);
+      res.status(500).json({ error: 'Failed to create backup' });
+    }
+  });
+
+  router.get('/backups/:filename/download', (req, res) => {
+    const backupPath = backups.getBackupPath(req.params.filename);
+    if (!backupPath) return res.status(404).json({ error: 'Backup not found' });
+    res.download(backupPath, req.params.filename);
+  });
+
+  router.post('/backups/:filename/restore', (req, res) => {
+    try {
+      if (!backups.restoreBackup(req.params.filename)) {
+        return res.status(404).json({ error: 'Backup not found' });
+      }
+      res.json({ ok: true, restored: req.params.filename });
+    } catch (err) {
+      console.error('ReefLog backup restore failed:', err);
+      res.status(400).json({ error: err.message || 'Failed to restore backup' });
+    }
   });
 
   router.get('/summary', (req, res) => {

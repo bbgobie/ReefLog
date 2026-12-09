@@ -1385,6 +1385,7 @@ export function createDatabase(dbPath) {
 
   return {
     db,
+    dbPath: resolvedPath,
     close: () => db.close(),
     getSettings,
     updateSettings,

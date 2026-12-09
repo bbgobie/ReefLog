@@ -81,6 +81,26 @@ export const api = {
   getSettings: () => request('/api/settings'),
   updateSettings: (payload) =>
     request('/api/settings', { method: 'PATCH', body: JSON.stringify(payload) }),
+  getBackups: () => request('/api/backups'),
+  updateBackupSettings: (payload) =>
+    request('/api/backups/settings', { method: 'PATCH', body: JSON.stringify(payload) }),
+  createBackup: () => request('/api/backups', { method: 'POST', body: '{}' }),
+  restoreBackup: (filename) =>
+    request(`/api/backups/${encodeURIComponent(filename)}/restore`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  downloadBackup: async (filename) => {
+    const apiKey = getStoredApiKey();
+    const res = await fetch(`/api/backups/${encodeURIComponent(filename)}/download`, {
+      headers: apiKey ? { 'X-API-Key': apiKey } : {},
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Request failed (${res.status})`);
+    }
+    return res.blob();
+  },
 
   // Maintenance
   getMaintenanceTasks: (activeOnly = false) =>

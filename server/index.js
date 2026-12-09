@@ -3,14 +3,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createDatabase } from './db.js';
+import { createBackupManager } from './backups.js';
 import { createApiRouter } from './app.js';
 import { mountMcpRoutes } from './mcp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
-export function createServer({ dbPath, apiKey = process.env.REEFLOG_API_KEY } = {}) {
+export function createServer({ dbPath, backupDirectory, apiKey = process.env.REEFLOG_API_KEY } = {}) {
   const store = createDatabase(dbPath);
+  const backups = createBackupManager(store, { backupDirectory });
+  const closeStore = store.close;
+  store.close = () => {
+    backups.close();
+    closeStore();
+  };
   const app = express();
 
   app.use(express.json({ limit: '2mb' }));
@@ -40,7 +47,7 @@ export function createServer({ dbPath, apiKey = process.env.REEFLOG_API_KEY } = 
     return res.status(401).json({ error: 'Unauthorized: invalid or missing API key' });
   };
 
-  app.use('/api', authMiddleware, createApiRouter(store));
+  app.use('/api', authMiddleware, createApiRouter(store, backups));
   mountMcpRoutes(app, store, authMiddleware);
 
   // Serve production frontend if built

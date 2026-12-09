@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Plus, Save, Trash2 } from 'lucide-react';
+import { Check, Copy, Download, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { api } from '../api.js';
 
 const PRESET_COLORS = [
@@ -32,6 +32,22 @@ export function SettingsTab({ settings, parameters, onDataChanged }) {
   const [statusMsg, setStatusMsg] = useState('');
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState('');
+  const [backupSettings, setBackupSettings] = useState({
+    backup_interval_days: 1,
+    backup_retention_days: 14,
+  });
+  const [backups, setBackups] = useState([]);
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  const refreshBackups = async () => {
+    const data = await api.getBackups();
+    setBackupSettings(data.settings);
+    setBackups(data.backups);
+  };
+
+  useEffect(() => {
+    refreshBackups().catch((err) => setError(err.message || 'Failed to load backups'));
+  }, []);
 
   useEffect(() => {
     setTankForm({
@@ -71,6 +87,62 @@ export function SettingsTab({ settings, parameters, onDataChanged }) {
       flashSuccess('Tank settings saved');
     } catch (err) {
       setError(err.message || 'Failed to save tank settings');
+    }
+  };
+
+  const saveBackupSettings = async (e) => {
+    e.preventDefault();
+    try {
+      await api.updateBackupSettings({
+        backup_interval_days: Number(backupSettings.backup_interval_days),
+        backup_retention_days: Number(backupSettings.backup_retention_days),
+      });
+      await refreshBackups();
+      flashSuccess('Backup schedule saved');
+    } catch (err) {
+      setError(err.message || 'Failed to save backup settings');
+    }
+  };
+
+  const handleCreateBackup = async () => {
+    setBackupBusy(true);
+    try {
+      await api.createBackup();
+      await refreshBackups();
+      flashSuccess('Backup created');
+    } catch (err) {
+      setError(err.message || 'Failed to create backup');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleDownloadBackup = async (filename) => {
+    try {
+      const blob = await api.downloadBackup(filename);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err.message || 'Failed to download backup');
+    }
+  };
+
+  const handleRestoreBackup = async (filename) => {
+    if (!window.confirm(`Restore ${filename}? This replaces the current ReefLog data.`)) return;
+    setBackupBusy(true);
+    try {
+      await api.restoreBackup(filename);
+      await refreshBackups();
+      onDataChanged();
+      flashSuccess('Backup restored');
+    } catch (err) {
+      setError(err.message || 'Failed to restore backup');
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -190,6 +262,113 @@ export function SettingsTab({ settings, parameters, onDataChanged }) {
           {error || statusMsg}
         </div>
       )}
+
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/65 p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-white">Automated Backups</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Consistent SQLite snapshots are stored in the ReefLog data volume.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCreateBackup}
+            disabled={backupBusy}
+            className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+          >
+            <Save className="h-4 w-4" />
+            Back Up Now
+          </button>
+        </div>
+
+        <form onSubmit={saveBackupSettings} className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              Backup frequency (days)
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="365"
+              required
+              value={backupSettings.backup_interval_days}
+              onChange={(e) =>
+                setBackupSettings((value) => ({ ...value, backup_interval_days: e.target.value }))
+              }
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-300">
+              Keep backups for (days)
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="3650"
+              required
+              value={backupSettings.backup_retention_days}
+              onChange={(e) =>
+                setBackupSettings((value) => ({ ...value, backup_retention_days: e.target.value }))
+              }
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+            />
+          </div>
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-sm font-semibold text-cyan-300 hover:border-cyan-500 hover:text-white"
+          >
+            <Save className="h-4 w-4" />
+            Save Schedule
+          </button>
+        </form>
+
+        <div className="mt-5 border-t border-slate-800 pt-4">
+          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Available backups
+          </h3>
+          {backups.length ? (
+            <ul className="divide-y divide-slate-800">
+              {backups.map((backup) => (
+                <li
+                  key={backup.filename}
+                  className="flex flex-wrap items-center justify-between gap-3 py-3"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-sm text-white">{backup.filename}</div>
+                    <div className="text-xs text-slate-500">
+                      {new Date(backup.created_at).toLocaleString()} ·{' '}
+                      {(backup.size_bytes / 1024).toFixed(1)} KB
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadBackup(backup.filename)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-cyan-500 hover:text-white"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download
+                    </button>
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={() => handleRestoreBackup(backup.filename)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-700/60 px-3 py-1.5 text-xs text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Restore
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-slate-500">No backups have been created yet.</p>
+          )}
+        </div>
+      </section>
 
       {/* Tank Profile */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/65 p-5">

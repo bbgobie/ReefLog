@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   CalendarClock,
+  Camera,
   CheckCircle2,
   Droplets,
   Fish,
@@ -21,6 +22,7 @@ import { HistoryTab } from './components/HistoryTab.jsx';
 import { MaintenanceTab } from './components/MaintenanceTab.jsx';
 import { DosingTab } from './components/DosingTab.jsx';
 import { LivestockTab } from './components/LivestockTab.jsx';
+import { TankPhotosTab } from './components/TankPhotosTab.jsx';
 import { SettingsTab } from './components/SettingsTab.jsx';
 import {
   formatRelativeTime,
@@ -43,6 +45,7 @@ const EVENT_FILTERS = [
   { value: 'maintenance', label: 'Maintenance' },
   { value: 'dosing', label: 'Dosing' },
   { value: 'livestock', label: 'Livestock' },
+  { value: 'tank_photo', label: 'Tank Shots' },
   { value: 'none', label: 'Off' },
 ];
 
@@ -188,6 +191,7 @@ export default function App() {
     },
     { id: 'dosing', label: 'Dosing', icon: Droplets },
     { id: 'livestock', label: 'Livestock', icon: Fish },
+    { id: 'photos', label: 'Tank Photos', icon: Camera },
     { id: 'settings', label: 'Settings & AI', icon: Settings },
   ];
 
@@ -520,6 +524,9 @@ export default function App() {
                       <span className="inline-flex items-center gap-1">
                         <span className="text-amber-400">◆</span> Livestock
                       </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-emerald-400">◆</span> Tank Shot
+                      </span>
                     </div>
                   )}
                 </div>
@@ -602,6 +609,12 @@ export default function App() {
           />
         ) : activeTab === 'livestock' ? (
           <LivestockTab refreshToken={refreshToken} onDataChanged={triggerRefresh} />
+        ) : activeTab === 'photos' ? (
+          <TankPhotosTab
+            tankName={tankName}
+            refreshToken={refreshToken}
+            onDataChanged={triggerRefresh}
+          />
         ) : (
           <SettingsTab
             settings={summary?.tank || {}}

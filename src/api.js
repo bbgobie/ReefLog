@@ -22,8 +22,9 @@ export function setStoredApiKey(key) {
 
 async function request(path, options = {}) {
   const apiKey = getStoredApiKey();
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers = {
-    'Content-Type': 'application/json',
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     ...(apiKey ? { 'X-API-Key': apiKey } : {}),
     ...(options.headers || {}),
   };
@@ -157,4 +158,28 @@ export const api = {
     request(`/api/livestock/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteLivestock: (id) =>
     request(`/api/livestock/${id}`, { method: 'DELETE' }),
+
+  // Livestock & Full Tank Photos
+  getLivestockPhotos: (livestockId, order = 'desc') =>
+    request(`/api/livestock/${livestockId}/photos?order=${encodeURIComponent(order)}`),
+  uploadLivestockPhoto: (livestockId, formData) =>
+    request(`/api/livestock/${livestockId}/photos`, { method: 'POST', body: formData }),
+  getTankPhotos: (order = 'desc') =>
+    request(`/api/tank-photos?order=${encodeURIComponent(order)}`),
+  uploadTankPhoto: (formData) =>
+    request('/api/tank-photos', { method: 'POST', body: formData }),
+  updatePhoto: (id, payload) =>
+    request(`/api/photos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deletePhoto: (id) =>
+    request(`/api/photos/${id}`, { method: 'DELETE' }),
+  fetchPhotoBlob: async (url) => {
+    const apiKey = getStoredApiKey();
+    const res = await fetch(url, {
+      headers: apiKey ? { 'X-API-Key': apiKey } : {},
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to load image (${res.status})`);
+    }
+    return res.blob();
+  },
 };

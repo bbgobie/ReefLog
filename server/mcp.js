@@ -477,6 +477,63 @@ export function createReefLogMcpServer(store) {
     }
   );
 
+  server.tool(
+    'list_photos',
+    'List full tank shots (scope="tank") or livestock progression photos (scope="livestock") with dates, titles, notes, and image URLs.',
+    {
+      scope: z.enum(['tank', 'livestock']).optional().describe('Filter by "tank" (full tank shots) or "livestock" (specimen progression)'),
+      livestock_id: z.number().int().optional().describe('Filter photos for a specific livestock item ID'),
+      order: z.enum(['asc', 'desc']).optional().describe('Chronological order ("asc" oldest-first, "desc" newest-first, default "desc")'),
+      limit: z.number().int().positive().max(500).optional().describe('Max photos to return (default 100)'),
+    },
+    async ({ scope, livestock_id, order, limit }) => {
+      const photos = store.listPhotos({
+        scope,
+        livestock_id,
+        order: order || 'desc',
+        limit: limit ?? 100,
+      });
+      return { content: [{ type: 'text', text: JSON.stringify({ photos }, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    'update_photo',
+    'Update the date, title, or progression notes of an existing tank or livestock photo.',
+    {
+      photo_id: z.number().int().describe('Photo ID to update'),
+      taken_at: z.string().optional().describe('Updated ISO-8601 date/time the photo was taken'),
+      title: z.string().nullable().optional().describe('Short label or milestone title (or null to clear)'),
+      notes: z.string().nullable().optional().describe('Progression notes (or null to clear)'),
+    },
+    async ({ photo_id, taken_at, title, notes }) => {
+      try {
+        const photo = store.updatePhoto(photo_id, { taken_at, title, notes });
+        if (!photo) {
+          return { isError: true, content: [{ type: 'text', text: `Photo ${photo_id} not found` }] };
+        }
+        return { content: [{ type: 'text', text: JSON.stringify({ photo }, null, 2) }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: 'text', text: `Failed to update photo: ${err.message}` }] };
+      }
+    }
+  );
+
+  server.tool(
+    'delete_photo',
+    'Delete a tank or livestock photo and its stored image files by photo ID.',
+    {
+      photo_id: z.number().int().describe('Photo ID to delete'),
+    },
+    async ({ photo_id }) => {
+      const deleted = store.deletePhoto(photo_id);
+      if (!deleted) {
+        return { isError: true, content: [{ type: 'text', text: `Photo ${photo_id} not found` }] };
+      }
+      return { content: [{ type: 'text', text: JSON.stringify({ deleted: true, photo_id }) }] };
+    }
+  );
+
   return server;
 }
 

@@ -145,10 +145,18 @@ test('API key protection blocks unauthenticated requests when REEFLOG_API_KEY is
     const unauthRes = await fetch(`${srv.baseUrl}/api/summary`);
     assert.equal(unauthRes.status, 401);
 
+    const unauthPhotosRes = await fetch(`${srv.baseUrl}/api/tank-photos`);
+    assert.equal(unauthPhotosRes.status, 401);
+
     const authRes = await fetch(`${srv.baseUrl}/api/summary`, {
       headers: { 'X-API-Key': 'secret-reef-key' },
     });
     assert.equal(authRes.status, 200);
+
+    const authPhotosRes = await fetch(`${srv.baseUrl}/api/tank-photos`, {
+      headers: { 'X-API-Key': 'secret-reef-key' },
+    });
+    assert.equal(authPhotosRes.status, 200);
   } finally {
     await srv.close();
   }
@@ -330,6 +338,35 @@ test('MCP Streamable HTTP server exposes tools and resources to AI clients', asy
     });
     const liveItem = JSON.parse(liveRes.content[0].text).item;
     assert.equal(liveItem.name, 'Gold Torch Coral');
+
+    // Photo tools via MCP
+    const mcpPhoto = srv.store.createPhoto({
+      scope: 'tank',
+      taken_at: '2026-12-06T12:00:00.000Z',
+      title: 'Initial FTS',
+      original: { filename: 'tank.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('img-bytes') },
+    });
+    const listPhotosRes = await client.callTool({
+      name: 'list_photos',
+      arguments: { scope: 'tank' },
+    });
+    const listedPhotos = JSON.parse(listPhotosRes.content[0].text).photos;
+    assert.equal(listedPhotos.length, 1);
+    assert.equal(listedPhotos[0].id, mcpPhoto.id);
+
+    const updPhotoRes = await client.callTool({
+      name: 'update_photo',
+      arguments: { photo_id: mcpPhoto.id, title: 'Updated FTS', notes: 'Clear water' },
+    });
+    const updPhoto = JSON.parse(updPhotoRes.content[0].text).photo;
+    assert.equal(updPhoto.title, 'Updated FTS');
+    assert.equal(updPhoto.notes, 'Clear water');
+
+    const delPhotoRes = await client.callTool({
+      name: 'delete_photo',
+      arguments: { photo_id: mcpPhoto.id },
+    });
+    assert.equal(JSON.parse(delPhotoRes.content[0].text).deleted, true);
   } finally {
     await transport.close().catch(() => {});
     await client.close().catch(() => {});
@@ -409,6 +446,107 @@ test('Maintenance, automated dosing, livestock, and chart event markers work via
     const alkHistRes = await fetch(`${srv.baseUrl}/api/history?parameter=alkalinity`);
     const alkHist = await alkHistRes.json();
     assert.equal(alkHist.events.length, 2); // maintenance + livestock only
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Livestock and Full Tank Shot photo progression upload, variants, edit, and delete work via REST API', async () => {
+  const srv = await startTestServer();
+  try {
+    const liveRes = await fetch(`${srv.baseUrl}/api/livestock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Walt Disney Acro', category: 'coral' }),
+    });
+    const { item: coral } = await liveRes.json();
+
+    // Upload 2 dated progression photos for the coral
+    const fd1 = new FormData();
+    fd1.append('original', new Blob([Buffer.from('orig-day1')], { type: 'image/jpeg' }), 'day1.jpg');
+    fd1.append('large', new Blob([Buffer.from('large-day1')], { type: 'image/webp' }), 'large.webp');
+    fd1.append('thumb', new Blob([Buffer.from('thumb-day1')], { type: 'image/webp' }), 'thumb.webp');
+    fd1.append('taken_at', '2026-10-01T12:00:00.000Z');
+    fd1.append('title', 'Frag added');
+    fd1.append('width', '4000');
+    fd1.append('height', '3000');
+
+    const up1 = await fetch(`${srv.baseUrl}/api/livestock/${coral.id}/photos`, {
+      method: 'POST',
+      body: fd1,
+    });
+    assert.equal(up1.status, 201);
+    const { photo: p1 } = await up1.json();
+    assert.equal(p1.has_large, true);
+    assert.equal(p1.has_thumb, true);
+    assert.equal(p1.width, 4000);
+    assert.equal(p1.height, 3000);
+
+    // Verify all 3 variants serve exact bytes
+    const thumbRes = await fetch(`${srv.baseUrl}${p1.thumb_url}`);
+    assert.equal(thumbRes.status, 200);
+    assert.equal(await thumbRes.text(), 'thumb-day1');
+
+    const largeRes = await fetch(`${srv.baseUrl}${p1.large_url}`);
+    assert.equal(largeRes.status, 200);
+    assert.equal(await largeRes.text(), 'large-day1');
+
+    const origRes = await fetch(`${srv.baseUrl}${p1.original_url}?download=1`);
+    assert.equal(origRes.status, 200);
+    assert.match(origRes.headers.get('content-disposition') || '', /attachment; filename="day1\.jpg"/);
+    assert.equal(await origRes.text(), 'orig-day1');
+
+    // Second progression photo
+    const fd2 = new FormData();
+    fd2.append('original', new Blob([Buffer.from('orig-day60')], { type: 'image/png' }), 'day60.png');
+    fd2.append('taken_at', '2026-12-01T12:00:00.000Z');
+    fd2.append('title', 'Encrusting');
+    const up2 = await fetch(`${srv.baseUrl}/api/livestock/${coral.id}/photos`, {
+      method: 'POST',
+      body: fd2,
+    });
+    assert.equal(up2.status, 201);
+
+    // Livestock list reflects photo count & latest thumbnail
+    const invRes = await fetch(`${srv.baseUrl}/api/livestock`);
+    const inv = await invRes.json();
+    assert.equal(inv.livestock[0].photo_count, 2);
+    assert.equal(inv.livestock[0].latest_photo.title, 'Encrusting');
+
+    // Full Tank Shot upload & progression
+    const ftsFd = new FormData();
+    ftsFd.append('original', new Blob([Buffer.from('fts-original')], { type: 'image/jpeg' }), 'fts.jpg');
+    ftsFd.append('thumb', new Blob([Buffer.from('fts-thumb')], { type: 'image/webp' }), 'thumb.webp');
+    ftsFd.append('taken_at', '2026-12-10T18:00:00.000Z');
+    ftsFd.append('title', 'December FTS');
+    const ftsUp = await fetch(`${srv.baseUrl}/api/tank-photos`, { method: 'POST', body: ftsFd });
+    assert.equal(ftsUp.status, 201);
+    const { photo: fts } = await ftsUp.json();
+
+    const ftsListRes = await fetch(`${srv.baseUrl}/api/tank-photos`);
+    const ftsList = await ftsListRes.json();
+    assert.equal(ftsList.photos.length, 1);
+
+    // Patch date/notes
+    const patchRes = await fetch(`${srv.baseUrl}/api/photos/${fts.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notes: 'All corals open' }),
+    });
+    assert.equal(patchRes.status, 200);
+    const { photo: patched } = await patchRes.json();
+    assert.equal(patched.notes, 'All corals open');
+
+    // Export JSON includes photos
+    const expRes = await fetch(`${srv.baseUrl}/api/export?format=json`);
+    const expJson = await expRes.json();
+    assert.equal(expJson.photos.length, 3);
+
+    // Delete tank photo
+    const delRes = await fetch(`${srv.baseUrl}/api/photos/${fts.id}`, { method: 'DELETE' });
+    assert.equal(delRes.status, 200);
+    const missingRes = await fetch(`${srv.baseUrl}/api/photos/${fts.id}/original`);
+    assert.equal(missingRes.status, 404);
   } finally {
     await srv.close();
   }

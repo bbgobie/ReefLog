@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { embedXmpMetadata, extractExifMetadata } from './imageMetadata.js';
 
 export const DEFAULT_PARAMETERS = [
   {
@@ -182,11 +185,52 @@ export function slugifyKey(input) {
     .replace(/^_+|_+$/g, '');
 }
 
-export function createDatabase(dbPath) {
+const MIME_EXTENSIONS = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+  'image/tiff': '.tiff',
+};
+
+function mimeToExt(mimeType, fallbackFilename = '') {
+  const normalized = String(mimeType || '').split(';')[0].trim().toLowerCase();
+  if (MIME_EXTENSIONS[normalized]) {
+    return MIME_EXTENSIONS[normalized];
+  }
+  const ext = path.extname(String(fallbackFilename || '')).toLowerCase();
+  if (/^\.[a-z0-9]{1,8}$/.test(ext)) {
+    return ext;
+  }
+  return '.bin';
+}
+
+function sanitizeFilename(name) {
+  const base = path.basename(String(name || 'photo')).replace(/[^a-zA-Z0-9._-]+/g, '_');
+  return base || 'photo';
+}
+
+export function createDatabase(dbPath, { photoDirectory } = {}) {
   const resolvedPath = dbPath || process.env.REEFLOG_DB_PATH || path.join(process.cwd(), 'data', 'reeflog.db');
   if (resolvedPath !== ':memory:') {
     fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   }
+
+  const temporaryPhotoDirectory = resolvedPath === ':memory:' && !photoDirectory && !process.env.REEFLOG_PHOTOS_DIR
+    ? fs.mkdtempSync(path.join(os.tmpdir(), 'reeflog-photos-'))
+    : null;
+  const resolvedPhotoDirectory = path.resolve(
+    photoDirectory ||
+      process.env.REEFLOG_PHOTOS_DIR ||
+      temporaryPhotoDirectory ||
+      path.join(path.dirname(resolvedPath), 'photos')
+  );
+  fs.mkdirSync(resolvedPhotoDirectory, { recursive: true });
 
   const db = new DatabaseSync(resolvedPath);
   db.exec('PRAGMA journal_mode = WAL;');
@@ -308,7 +352,41 @@ export function createDatabase(dbPath) {
 
     CREATE INDEX IF NOT EXISTS idx_livestock_acquired
       ON livestock (acquired_at DESC);
+
+    CREATE TABLE IF NOT EXISTS photos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL DEFAULT 'tank',
+      livestock_id INTEGER REFERENCES livestock(id) ON DELETE CASCADE,
+      taken_at TEXT NOT NULL,
+      title TEXT,
+      notes TEXT,
+      original_filename TEXT,
+      mime_type TEXT NOT NULL,
+      original_size INTEGER NOT NULL DEFAULT 0,
+      width INTEGER,
+      height INTEGER,
+      original_path TEXT NOT NULL,
+      large_path TEXT,
+      thumb_path TEXT,
+      large_mime_type TEXT,
+      thumb_mime_type TEXT,
+      exif_json TEXT,
+      source TEXT NOT NULL DEFAULT 'web',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_photos_scope_taken
+      ON photos (scope, taken_at DESC, id DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_photos_livestock_taken
+      ON photos (livestock_id, taken_at DESC, id DESC);
   `);
+
+  const photoCols = db.prepare('PRAGMA table_info(photos)').all().map((c) => c.name);
+  if (!photoCols.includes('exif_json')) {
+    db.exec('ALTER TABLE photos ADD COLUMN exif_json TEXT');
+  }
 
   const now = new Date().toISOString();
 
@@ -1230,6 +1308,390 @@ export function createDatabase(dbPath) {
     return res.changes > 0;
   }
 
+  // --- Photos & Progression Storage ---
+
+  function resolvePhotoFile(relPath) {
+    if (!relPath) return null;
+    const full = path.resolve(resolvedPhotoDirectory, relPath);
+    if (!full.startsWith(resolvedPhotoDirectory + path.sep)) {
+      return null;
+    }
+    return full;
+  }
+
+  function safeUnlinkPhotoRel(relPath) {
+    const full = resolvePhotoFile(relPath);
+    if (!full) return;
+    try {
+      fs.rmSync(full, { force: true });
+      let dir = path.dirname(full);
+      while (dir.startsWith(resolvedPhotoDirectory + path.sep)) {
+        try {
+          fs.rmdirSync(dir);
+          dir = path.dirname(dir);
+        } catch {
+          break;
+        }
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
+  function parseExifJson(raw) {
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  function formatPhotoRow(row) {
+    if (!row) return null;
+    const exif = parseExifJson(row.exif_json);
+    return {
+      id: row.id,
+      scope: row.scope,
+      livestock_id: row.livestock_id,
+      livestock_name: row.livestock_name || null,
+      livestock_species: row.livestock_species || null,
+      livestock_category: row.livestock_category || null,
+      livestock_placement: row.livestock_placement || null,
+      taken_at: row.taken_at,
+      title: row.title,
+      notes: row.notes,
+      original_filename: row.original_filename,
+      mime_type: row.mime_type,
+      original_size: row.original_size,
+      width: row.width,
+      height: row.height,
+      exif,
+      has_large: Boolean(row.large_path),
+      has_thumb: Boolean(row.thumb_path),
+      thumb_url: `/api/photos/${row.id}/thumb`,
+      large_url: `/api/photos/${row.id}/large`,
+      original_url: `/api/photos/${row.id}/original`,
+      source: row.source,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    };
+  }
+
+  function buildPhotoFolderParts(scope, livestockRow, takenAtIso) {
+    if (scope === 'livestock' && livestockRow) {
+      const slug = slugifyKey(livestockRow.name) || 'specimen';
+      return path.join('livestock', `${livestockRow.id}-${slug.slice(0, 48)}`);
+    }
+    const dt = new Date(takenAtIso);
+    const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+    return path.join('tank', ym);
+  }
+
+  function buildPhotoFileBase(takenAtIso, title, token) {
+    const dt = new Date(takenAtIso);
+    const stamp =
+      `${dt.getUTCFullYear()}${String(dt.getUTCMonth() + 1).padStart(2, '0')}${String(dt.getUTCDate()).padStart(2, '0')}` +
+      `-${String(dt.getUTCHours()).padStart(2, '0')}${String(dt.getUTCMinutes()).padStart(2, '0')}${String(dt.getUTCSeconds()).padStart(2, '0')}`;
+    const titleSlug = slugifyKey(title).slice(0, 36);
+    return titleSlug ? `${stamp}_${titleSlug}_${token}` : `${stamp}_${token}`;
+  }
+
+  function buildPhotoXmpMeta({ scope, livestockRow, takenAtIso, title, notes }) {
+    const settings = getSettings();
+    return {
+      scope,
+      tank_name: settings.tank_name || null,
+      livestock_id: livestockRow?.id || null,
+      livestock_name: livestockRow?.name || null,
+      livestock_species: livestockRow?.species || null,
+      livestock_category: livestockRow?.category || null,
+      livestock_placement: livestockRow?.placement || null,
+      taken_at: takenAtIso,
+      title: title || null,
+      notes: notes || null,
+    };
+  }
+
+  function writeVariantFile(variantDir, subFolder, fileBase, ext, buffer) {
+    const relDir = path.join(variantDir, subFolder);
+    fs.mkdirSync(path.join(resolvedPhotoDirectory, relDir), { recursive: true });
+    const relPath = path.join(relDir, `${fileBase}${ext}`);
+    const fullPath = resolvePhotoFile(relPath);
+    fs.writeFileSync(fullPath, buffer);
+    return relPath;
+  }
+
+  function createPhoto({
+    scope = 'tank',
+    livestock_id = null,
+    taken_at,
+    title = null,
+    notes = null,
+    original,
+    large = null,
+    thumb = null,
+    width = null,
+    height = null,
+    source = 'web',
+  }) {
+    if (scope !== 'tank' && scope !== 'livestock') {
+      throw new Error('Photo scope must be "tank" or "livestock"');
+    }
+    let resolvedLivestockId = null;
+    let livestockRow = null;
+    if (scope === 'livestock') {
+      resolvedLivestockId = Number(livestock_id);
+      livestockRow = db.prepare('SELECT * FROM livestock WHERE id = ?').get(resolvedLivestockId);
+      if (!livestockRow) {
+        throw new Error(`Livestock item ${livestock_id} not found`);
+      }
+    }
+    if (!original || !original.buffer || original.buffer.length === 0) {
+      throw new Error('Original image file is required');
+    }
+    const origMime = String(original.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    if (!origMime.startsWith('image/')) {
+      throw new Error(`Unsupported file type "${origMime}". Only image uploads are allowed.`);
+    }
+
+    const exif = extractExifMetadata(original.buffer);
+    const takenAtIso = taken_at
+      ? normalizeMeasuredAt(taken_at)
+      : (exif?.taken_at_exif || new Date().toISOString());
+    const trimmedTitle = title ? String(title).trim() : null;
+    const trimmedNotes = notes ? String(notes).trim() : null;
+    const nowIso = new Date().toISOString();
+    const token = crypto.randomBytes(4).toString('hex');
+    const subFolder = buildPhotoFolderParts(scope, livestockRow, takenAtIso);
+    const fileBase = buildPhotoFileBase(takenAtIso, trimmedTitle, token);
+    const safeOrigName = sanitizeFilename(original.filename || `photo${mimeToExt(origMime)}`);
+    const origExt = mimeToExt(origMime, safeOrigName);
+
+    const xmpMeta = buildPhotoXmpMeta({
+      scope,
+      livestockRow,
+      takenAtIso,
+      title: trimmedTitle,
+      notes: trimmedNotes,
+    });
+
+    const originalBuffer = embedXmpMetadata(original.buffer, origMime, xmpMeta);
+
+    const writtenPaths = [];
+    try {
+      const originalPath = writeVariantFile('originals', subFolder, fileBase, origExt, originalBuffer);
+      writtenPaths.push(originalPath);
+
+      let largePath = null;
+      let largeMime = null;
+      if (large && large.buffer && large.buffer.length > 0) {
+        largeMime = String(large.mimeType || 'image/webp').split(';')[0].trim().toLowerCase();
+        if (largeMime.startsWith('image/')) {
+          const largeBuffer = embedXmpMetadata(large.buffer, largeMime, xmpMeta);
+          largePath = writeVariantFile('large', subFolder, fileBase, mimeToExt(largeMime), largeBuffer);
+          writtenPaths.push(largePath);
+        }
+      }
+
+      let thumbPath = null;
+      let thumbMime = null;
+      if (thumb && thumb.buffer && thumb.buffer.length > 0) {
+        thumbMime = String(thumb.mimeType || 'image/webp').split(';')[0].trim().toLowerCase();
+        if (thumbMime.startsWith('image/')) {
+          thumbPath = writeVariantFile('thumbs', subFolder, fileBase, mimeToExt(thumbMime), thumb.buffer);
+          writtenPaths.push(thumbPath);
+        }
+      }
+
+      const parsedWidth = width !== null && width !== undefined && Number(width) > 0 ? Math.round(Number(width)) : null;
+      const parsedHeight = height !== null && height !== undefined && Number(height) > 0 ? Math.round(Number(height)) : null;
+
+      const res = db.prepare(`
+        INSERT INTO photos (
+          scope, livestock_id, taken_at, title, notes,
+          original_filename, mime_type, original_size, width, height,
+          original_path, large_path, thumb_path, large_mime_type, thumb_mime_type,
+          exif_json, source, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        scope,
+        resolvedLivestockId,
+        takenAtIso,
+        trimmedTitle,
+        trimmedNotes,
+        safeOrigName,
+        origMime,
+        originalBuffer.length,
+        parsedWidth,
+        parsedHeight,
+        originalPath,
+        largePath,
+        thumbPath,
+        largeMime,
+        thumbMime,
+        exif ? JSON.stringify(exif) : null,
+        source || 'web',
+        nowIso,
+        nowIso
+      );
+
+      return getPhoto(Number(res.lastInsertRowid));
+    } catch (err) {
+      for (const rel of writtenPaths) {
+        safeUnlinkPhotoRel(rel);
+      }
+      throw err;
+    }
+  }
+
+  function listPhotos({ scope, livestock_id, start, end, limit = 200, order = 'desc' } = {}) {
+    const conds = [];
+    const params = [];
+    if (scope) {
+      conds.push('p.scope = ?');
+      params.push(String(scope));
+    }
+    if (livestock_id !== undefined && livestock_id !== null && livestock_id !== '') {
+      conds.push('p.livestock_id = ?');
+      params.push(Number(livestock_id));
+    }
+    if (start) {
+      conds.push('p.taken_at >= ?');
+      params.push(normalizeMeasuredAt(start));
+    }
+    if (end) {
+      conds.push('p.taken_at <= ?');
+      params.push(normalizeMeasuredAt(end));
+    }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const sortDir = String(order).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 2000);
+    return db
+      .prepare(`
+        SELECT p.*,
+               l.name AS livestock_name,
+               l.species AS livestock_species,
+               l.category AS livestock_category,
+               l.placement AS livestock_placement
+        FROM photos p
+        LEFT JOIN livestock l ON l.id = p.livestock_id
+        ${where}
+        ORDER BY p.taken_at ${sortDir}, p.id ${sortDir}
+        LIMIT ?
+      `)
+      .all(...params, safeLimit)
+      .map(formatPhotoRow);
+  }
+
+  function getPhoto(id) {
+    const row = db
+      .prepare(`
+        SELECT p.*,
+               l.name AS livestock_name,
+               l.species AS livestock_species,
+               l.category AS livestock_category,
+               l.placement AS livestock_placement
+        FROM photos p
+        LEFT JOIN livestock l ON l.id = p.livestock_id
+        WHERE p.id = ?
+      `)
+      .get(Number(id));
+    return formatPhotoRow(row);
+  }
+
+  function refreshPhotoFileXmp(relPath, mimeType, xmpMeta) {
+    const full = resolvePhotoFile(relPath);
+    if (!full || !fs.existsSync(full)) return null;
+    const raw = fs.readFileSync(full);
+    const updated = embedXmpMetadata(raw, mimeType, xmpMeta);
+    if (!updated.equals(raw)) {
+      fs.writeFileSync(full, updated);
+    }
+    return updated.length;
+  }
+
+  function updatePhoto(id, patch) {
+    const existing = db.prepare('SELECT * FROM photos WHERE id = ?').get(Number(id));
+    if (!existing) return null;
+    const nowIso = new Date().toISOString();
+    const nextTakenAt = patch.taken_at !== undefined ? normalizeMeasuredAt(patch.taken_at) : existing.taken_at;
+    const nextTitle = patch.title !== undefined ? (patch.title ? String(patch.title).trim() : null) : existing.title;
+    const nextNotes = patch.notes !== undefined ? (patch.notes ? String(patch.notes).trim() : null) : existing.notes;
+
+    const livestockRow = existing.livestock_id
+      ? db.prepare('SELECT * FROM livestock WHERE id = ?').get(existing.livestock_id)
+      : null;
+    const xmpMeta = buildPhotoXmpMeta({
+      scope: existing.scope,
+      livestockRow,
+      takenAtIso: nextTakenAt,
+      title: nextTitle,
+      notes: nextNotes,
+    });
+    const nextOrigSize =
+      refreshPhotoFileXmp(existing.original_path, existing.mime_type, xmpMeta) ?? existing.original_size;
+    if (existing.large_path) {
+      refreshPhotoFileXmp(existing.large_path, existing.large_mime_type, xmpMeta);
+    }
+
+    db.prepare(`
+      UPDATE photos
+      SET taken_at = ?, title = ?, notes = ?, original_size = ?, updated_at = ?
+      WHERE id = ?
+    `).run(nextTakenAt, nextTitle, nextNotes, nextOrigSize, nowIso, existing.id);
+    return getPhoto(existing.id);
+  }
+
+  function deletePhoto(id) {
+    const existing = db.prepare('SELECT * FROM photos WHERE id = ?').get(Number(id));
+    if (!existing) return false;
+    const res = db.prepare('DELETE FROM photos WHERE id = ?').run(existing.id);
+    if (res.changes > 0) {
+      safeUnlinkPhotoRel(existing.original_path);
+      safeUnlinkPhotoRel(existing.large_path);
+      safeUnlinkPhotoRel(existing.thumb_path);
+      return true;
+    }
+    return false;
+  }
+
+  function getPhotoVariantFile(id, variant = 'original') {
+    const row = db.prepare('SELECT * FROM photos WHERE id = ?').get(Number(id));
+    if (!row) return null;
+    let relPath = row.original_path;
+    let mimeType = row.mime_type;
+    if (variant === 'thumb') {
+      if (row.thumb_path) {
+        relPath = row.thumb_path;
+        mimeType = row.thumb_mime_type || row.mime_type;
+      } else if (row.large_path) {
+        relPath = row.large_path;
+        mimeType = row.large_mime_type || row.mime_type;
+      }
+    } else if (variant === 'large') {
+      if (row.large_path) {
+        relPath = row.large_path;
+        mimeType = row.large_mime_type || row.mime_type;
+      }
+    }
+    const filePath = resolvePhotoFile(relPath);
+    if (!filePath || !fs.existsSync(filePath)) {
+      const fallbackPath = resolvePhotoFile(row.original_path);
+      if (!fallbackPath || !fs.existsSync(fallbackPath)) return null;
+      return {
+        filePath: fallbackPath,
+        mimeType: row.mime_type,
+        filename: row.original_filename || `photo-${row.id}`,
+      };
+    }
+    return {
+      filePath,
+      mimeType,
+      filename: row.original_filename || `photo-${row.id}${mimeToExt(mimeType)}`,
+    };
+  }
+
   // --- Livestock Inventory ---
 
   function listLivestock({ category, status } = {}) {
@@ -1244,13 +1706,51 @@ export function createDatabase(dbPath) {
       params.push(String(status).trim().toLowerCase());
     }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
-    return db
+    const rows = db
       .prepare(`SELECT * FROM livestock ${where} ORDER BY acquired_at DESC, id DESC`)
       .all(...params);
+
+    const photoMap = new Map();
+    const photoRows = db
+      .prepare(
+        "SELECT * FROM photos WHERE scope = 'livestock' AND livestock_id IS NOT NULL ORDER BY taken_at DESC, id DESC"
+      )
+      .all();
+    for (const p of photoRows) {
+      const entry = photoMap.get(p.livestock_id);
+      if (!entry) {
+        photoMap.set(p.livestock_id, { count: 1, latest: formatPhotoRow(p) });
+      } else {
+        entry.count += 1;
+      }
+    }
+
+    return rows.map((row) => {
+      const stats = photoMap.get(row.id);
+      return {
+        ...row,
+        photo_count: stats ? stats.count : 0,
+        latest_photo: stats ? stats.latest : null,
+      };
+    });
   }
 
   function getLivestock(id) {
-    return db.prepare('SELECT * FROM livestock WHERE id = ?').get(Number(id)) || null;
+    const row = db.prepare('SELECT * FROM livestock WHERE id = ?').get(Number(id));
+    if (!row) return null;
+    const countRow = db
+      .prepare("SELECT COUNT(*) AS cnt FROM photos WHERE scope = 'livestock' AND livestock_id = ?")
+      .get(row.id);
+    const latestRow = db
+      .prepare(
+        "SELECT * FROM photos WHERE scope = 'livestock' AND livestock_id = ? ORDER BY taken_at DESC, id DESC LIMIT 1"
+      )
+      .get(row.id);
+    return {
+      ...row,
+      photo_count: countRow.cnt,
+      latest_photo: formatPhotoRow(latestRow),
+    };
   }
 
   function createLivestock(data) {
@@ -1302,12 +1802,57 @@ export function createDatabase(dbPath) {
       nowIso,
       existing.id
     );
+
+    if (
+      patch.name !== undefined ||
+      patch.species !== undefined ||
+      patch.category !== undefined ||
+      patch.placement !== undefined
+    ) {
+      const updatedLivestockRow = db.prepare('SELECT * FROM livestock WHERE id = ?').get(existing.id);
+      const attachedPhotos = db
+        .prepare('SELECT * FROM photos WHERE livestock_id = ?')
+        .all(existing.id);
+      for (const p of attachedPhotos) {
+        const xmpMeta = buildPhotoXmpMeta({
+          scope: p.scope,
+          livestockRow: updatedLivestockRow,
+          takenAtIso: p.taken_at,
+          title: p.title,
+          notes: p.notes,
+        });
+        const nextOrigSize = refreshPhotoFileXmp(p.original_path, p.mime_type, xmpMeta);
+        if (p.large_path) {
+          refreshPhotoFileXmp(p.large_path, p.large_mime_type, xmpMeta);
+        }
+        if (nextOrigSize !== null && nextOrigSize !== p.original_size) {
+          db.prepare('UPDATE photos SET original_size = ?, updated_at = ? WHERE id = ?').run(
+            nextOrigSize,
+            nowIso,
+            p.id
+          );
+        }
+      }
+    }
+
     return getLivestock(existing.id);
   }
 
   function deleteLivestock(id) {
-    const res = db.prepare('DELETE FROM livestock WHERE id = ?').run(Number(id));
-    return res.changes > 0;
+    const targetId = Number(id);
+    const attachedPhotos = db
+      .prepare('SELECT original_path, large_path, thumb_path FROM photos WHERE livestock_id = ?')
+      .all(targetId);
+    const res = db.prepare('DELETE FROM livestock WHERE id = ?').run(targetId);
+    if (res.changes > 0) {
+      for (const p of attachedPhotos) {
+        safeUnlinkPhotoRel(p.original_path);
+        safeUnlinkPhotoRel(p.large_path);
+        safeUnlinkPhotoRel(p.thumb_path);
+      }
+      return true;
+    }
+    return false;
   }
 
   // --- Unified Chart Timeline Events ---
@@ -1379,6 +1924,32 @@ export function createDatabase(dbPath) {
       });
     }
 
+    // 4. Full Tank Shots
+    const ftsConds = ["scope = 'tank'"];
+    const ftsParams = [];
+    if (start) {
+      ftsConds.push('taken_at >= ?');
+      ftsParams.push(normalizeMeasuredAt(start));
+    }
+    if (end) {
+      ftsConds.push('taken_at <= ?');
+      ftsParams.push(normalizeMeasuredAt(end));
+    }
+    const ftsRows = db
+      .prepare(`SELECT * FROM photos WHERE ${ftsConds.join(' AND ')} ORDER BY taken_at ASC LIMIT 300`)
+      .all(...ftsParams);
+    for (const p of ftsRows) {
+      events.push({
+        id: `tank-photo-${p.id}`,
+        type: 'tank_photo',
+        occurred_at: p.taken_at,
+        title: p.title || 'Full Tank Shot',
+        subtitle: 'Full tank shot',
+        note: p.notes,
+        parameter_key: null,
+      });
+    }
+
     events.sort((a, b) => new Date(a.occurred_at).getTime() - new Date(b.occurred_at).getTime());
     return events;
   }
@@ -1386,7 +1957,13 @@ export function createDatabase(dbPath) {
   return {
     db,
     dbPath: resolvedPath,
-    close: () => db.close(),
+    photoDirectory: resolvedPhotoDirectory,
+    close: () => {
+      db.close();
+      if (temporaryPhotoDirectory) {
+        fs.rmSync(temporaryPhotoDirectory, { recursive: true, force: true });
+      }
+    },
     getSettings,
     updateSettings,
     listParameters,
@@ -1421,6 +1998,12 @@ export function createDatabase(dbPath) {
     createLivestock,
     updateLivestock,
     deleteLivestock,
+    createPhoto,
+    listPhotos,
+    getPhoto,
+    updatePhoto,
+    deletePhoto,
+    getPhotoVariantFile,
     getEvents,
   };
 }

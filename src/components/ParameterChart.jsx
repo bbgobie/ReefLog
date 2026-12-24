@@ -6,6 +6,7 @@ const EVENT_COLORS = {
   maintenance: { color: '#38bdf8', label: 'Maintenance' },
   dosing: { color: '#c084fc', label: 'Dosing Change' },
   livestock: { color: '#fbbf24', label: 'Livestock' },
+  tank_photo: { color: '#34d399', label: 'Full Tank Shot' },
 };
 
 export function ParameterChart({ item, events = [], onQuickLog }) {

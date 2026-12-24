@@ -14,13 +14,16 @@ Self-hosted reef tank parameter, maintenance, automated dosing, and livestock lo
   - One-click task completion logs the event and advances the next due date.
 - **Automated Doser Settings & Change History**
   - Designed for automated dosing pumps: tracks what each channel is currently set to (`mL/day`, supplement, linked parameter) and automatically logs `previous -> new` change records whenever you adjust a dose.
-- **Livestock Inventory**
+- **Livestock Inventory & Progression Photos**
   - Track corals, fish, invertebrates, anemones, and macroalgae with acquisition date, placement, vendor, status (`active`, `quarantine`, `rehomed`, `passed`), and notes.
+  - Upload dated photos for each specimen to track growth and coloration over time. Photos are organized under `/data/photos/` (`originals/livestock/<id>-<name>/` and `originals/tank/YYYY-MM/`), preserve original EXIF camera metadata, auto-detect EXIF capture dates, and embed ReefLog XMP metadata (tank name, livestock name, species, category, placement, and notes) directly into JPEG/PNG/VP8X files alongside optimized thumbnails and large display views.
+- **Full Tank Shots (FTS) & Tank Progression**
+  - Dedicated **Tank Photos** gallery and chronological timeline (`Day 0` -> `Day N`) with side-by-side Before & After comparison, metadata editing, and full-original download.
 - **Automated SQLite Backups**
   - Consistent hot snapshots use SQLite `VACUUM INTO`, with a daily schedule and 14-day retention by default.
   - Configure frequency and retention, create a backup immediately, download snapshots, or restore them from **Settings**. Backups are stored under `/data/backups/`.
 - **Chart Event Markers**
-  - Overlays maintenance completions, linked doser setting changes, and livestock additions directly onto parameter charts with filter controls (`All`, `Maintenance`, `Dosing`, `Livestock`, `Off`).
+  - Overlays maintenance completions, linked doser setting changes, livestock additions, and full tank shots directly onto parameter charts with filter controls (`All`, `Maintenance`, `Dosing`, `Livestock`, `Tank Shots`, `Off`).
 - **Built-in AI MCP Server & REST API**
   - Streamable HTTP MCP at `http://<nas-ip>:3000/mcp`
   - Legacy SSE MCP at `http://<nas-ip>:3000/mcp/sse`
@@ -32,7 +35,7 @@ Self-hosted reef tank parameter, maintenance, automated dosing, and livestock lo
 
 ## Deploying on Synology NAS
 
-Your SQLite database (`reeflog.db`, plus its `-wal` and `-shm` journal files) and automated snapshots (`backups/`) live in `/data` inside the container, mapped to `./data` on your NAS. **All readings, target ranges, maintenance history, doser settings, and livestock persist across container restarts, rebuilds, and image updates.**
+Your SQLite database (`reeflog.db`, plus its `-wal` and `-shm` journal files), uploaded photos (`photos/`), and automated snapshots (`backups/`) live in `/data` inside the container, mapped to `./data` on your NAS. **All readings, target ranges, maintenance history, doser settings, livestock, and photos persist across container restarts, rebuilds, and image updates.**
 
 ### Option A: Pull Pre-Built Image from GitHub Container Registry (Fastest)
 

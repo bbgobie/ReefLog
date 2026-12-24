@@ -1,6 +1,7 @@
 import express from 'express';
 import { z } from 'zod';
 import { slugifyKey } from './db.js';
+import { parseMultipartRequest } from './multipart.js';
 
 const parameterCreateSchema = z.object({
   key: z.string().min(1).max(64).optional(),
@@ -116,6 +117,12 @@ const livestockCreateSchema = z.object({
 
 const livestockUpdateSchema = livestockCreateSchema.partial();
 
+const photoUpdateSchema = z.object({
+  taken_at: z.string().optional(),
+  title: z.string().max(160).nullable().optional(),
+  notes: z.string().max(1000).nullable().optional(),
+});
+
 export function buildOpenApiSpec(baseUrl = '') {
   return {
     openapi: '3.1.0',
@@ -216,6 +223,29 @@ export function buildOpenApiSpec(baseUrl = '') {
       '/api/livestock': {
         get: { summary: 'List tank livestock inventory', responses: { 200: { description: 'Livestock list' } } },
         post: { summary: 'Add new fish, coral, or invertebrate', responses: { 201: { description: 'Created livestock' } } },
+      },
+      '/api/livestock/{id}/photos': {
+        get: { summary: 'List progression photos for a livestock entry', responses: { 200: { description: 'Livestock photos' } } },
+        post: { summary: 'Upload a dated livestock photo (stores original, large, and thumbnail)', responses: { 201: { description: 'Uploaded photo' } } },
+      },
+      '/api/tank-photos': {
+        get: { summary: 'List full tank shot (FTS) progression photos', responses: { 200: { description: 'Full tank photos' } } },
+        post: { summary: 'Upload a dated full tank shot (stores original, large, and thumbnail)', responses: { 201: { description: 'Uploaded photo' } } },
+      },
+      '/api/photos/{id}': {
+        get: { summary: 'Get photo metadata', responses: { 200: { description: 'Photo metadata' } } },
+        patch: { summary: 'Update photo date, title, or notes', responses: { 200: { description: 'Updated photo' } } },
+        delete: { summary: 'Delete a photo and its stored files', responses: { 200: { description: 'Deleted' } } },
+      },
+      '/api/photos/{id}/{variant}': {
+        get: {
+          summary: 'Serve photo image variant (thumb, large, or original)',
+          parameters: [
+            { name: 'id', in: 'path', required: true, schema: { type: 'integer' } },
+            { name: 'variant', in: 'path', required: true, schema: { type: 'string', enum: ['thumb', 'large', 'original'] } },
+          ],
+          responses: { 200: { description: 'Image bytes' } },
+        },
       },
       '/api/events': {
         get: { summary: 'List chronological timeline events for chart markers', responses: { 200: { description: 'Events' } } },
@@ -498,6 +528,7 @@ export function createApiRouter(store, backups) {
       dosing_channels: store.listDosingChannels(),
       dosing_logs: store.listDosingLogs({ limit: 2000 }),
       livestock: store.listLivestock(),
+      photos: store.listPhotos({ limit: 5000 }),
     });
   });
 
@@ -704,6 +735,133 @@ export function createApiRouter(store, backups) {
     const ok = store.deleteLivestock(req.params.id);
     if (!ok) return res.status(404).json({ error: 'Livestock item not found' });
     res.json({ ok: true });
+  });
+
+  // --- Livestock & Full Tank Photos ---
+  function pickUploadedFile(fileEntry) {
+    return Array.isArray(fileEntry) ? fileEntry[0] : fileEntry;
+  }
+
+  async function handlePhotoUpload(req, res, { scope, livestockId = null }) {
+    try {
+      const { fields, files } = await parseMultipartRequest(req);
+      const original = pickUploadedFile(files.original || files.file || files.photo);
+      const large = pickUploadedFile(files.large);
+      const thumb = pickUploadedFile(files.thumb);
+      const photo = store.createPhoto({
+        scope,
+        livestock_id: livestockId,
+        taken_at: fields.taken_at || undefined,
+        title: fields.title !== undefined ? fields.title : null,
+        notes: fields.notes !== undefined ? fields.notes : null,
+        original,
+        large,
+        thumb,
+        width: fields.width ? Number(fields.width) : null,
+        height: fields.height ? Number(fields.height) : null,
+        source: fields.source || 'web',
+      });
+      res.status(201).json({ photo });
+    } catch (err) {
+      const status = err.status || (err.message?.includes('not found') ? 404 : 400);
+      res.status(status).json({ error: err.message || 'Failed to upload photo' });
+    }
+  }
+
+  router.get('/livestock/:id/photos', (req, res) => {
+    const item = store.getLivestock(req.params.id);
+    if (!item) return res.status(404).json({ error: 'Livestock item not found' });
+    const photos = store.listPhotos({
+      scope: 'livestock',
+      livestock_id: item.id,
+      order: req.query.order || 'desc',
+      limit: req.query.limit ? Number(req.query.limit) : 200,
+    });
+    res.json({ livestock: item, photos });
+  });
+
+  router.post('/livestock/:id/photos', async (req, res) => {
+    const item = store.getLivestock(req.params.id);
+    if (!item) return res.status(404).json({ error: 'Livestock item not found' });
+    await handlePhotoUpload(req, res, { scope: 'livestock', livestockId: item.id });
+  });
+
+  router.get('/tank-photos', (req, res) => {
+    try {
+      const photos = store.listPhotos({
+        scope: 'tank',
+        start: req.query.start,
+        end: req.query.end,
+        order: req.query.order || 'desc',
+        limit: req.query.limit ? Number(req.query.limit) : 200,
+      });
+      res.json({ photos });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/tank-photos', async (req, res) => {
+    await handlePhotoUpload(req, res, { scope: 'tank' });
+  });
+
+  router.get('/photos', (req, res) => {
+    try {
+      const photos = store.listPhotos({
+        scope: req.query.scope,
+        livestock_id: req.query.livestock_id,
+        start: req.query.start,
+        end: req.query.end,
+        order: req.query.order || 'desc',
+        limit: req.query.limit ? Number(req.query.limit) : 200,
+      });
+      res.json({ photos });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/photos/:id', (req, res) => {
+    const photo = store.getPhoto(req.params.id);
+    if (!photo) return res.status(404).json({ error: 'Photo not found' });
+    res.json({ photo });
+  });
+
+  router.patch('/photos/:id', (req, res) => {
+    const parsed = photoUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid photo update', details: parsed.error.flatten() });
+    }
+    try {
+      const photo = store.updatePhoto(req.params.id, parsed.data);
+      if (!photo) return res.status(404).json({ error: 'Photo not found' });
+      res.json({ photo });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/photos/:id', (req, res) => {
+    const ok = store.deletePhoto(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Photo not found' });
+    res.json({ ok: true });
+  });
+
+  router.get('/photos/:id/:variant', (req, res) => {
+    const variant = req.params.variant;
+    if (!['thumb', 'large', 'original'].includes(variant)) {
+      return res.status(404).json({ error: 'Unknown photo variant' });
+    }
+    const fileInfo = store.getPhotoVariantFile(req.params.id, variant);
+    if (!fileInfo) return res.status(404).json({ error: 'Photo not found' });
+    res.setHeader('Content-Type', fileInfo.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    if (variant === 'original') {
+      const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+      const safeName = String(fileInfo.filename || 'photo').replace(/["\r\n]/g, '_');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+    }
+    res.sendFile(fileInfo.filePath);
   });
 
   return router;

@@ -13,8 +13,10 @@ const TABLES = [
   'maintenance_logs',
   'dosing_logs',
   'livestock',
+  'photos',
 ];
 const DELETE_ORDER = [
+  'photos',
   'readings',
   'maintenance_logs',
   'dosing_logs',

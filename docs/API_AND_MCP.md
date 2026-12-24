@@ -33,6 +33,9 @@ If `REEFLOG_API_KEY` is configured, include either:
 | `set_dosing_channel` | Create a doser channel or update `daily_amount` (auto-logs changes) | `channel_id?`, `name?`, `parameter_key?`, `daily_amount`, `unit?`, `note?` |
 | `list_livestock` | List corals, fish, and invertebrates | `category?`, `status?` |
 | `add_livestock` | Add new livestock to the tank inventory | `name`, `category?`, `species?`, `quantity?`, `acquired_at?`, `placement?`, `status?`, `notes?` |
+| `list_photos` | List full tank shots or livestock progression photos | `scope?`, `livestock_id?`, `order?`, `limit?` |
+| `update_photo` | Update photo date, milestone label, or notes | `photo_id`, `taken_at?`, `title?`, `notes?` |
+| `delete_photo` | Delete a photo and its stored image files | `photo_id` |
 
 ### Available MCP Resources
 
@@ -121,3 +124,16 @@ curl -X PATCH http://localhost:3000/api/dosing/channels/1 \
 - `POST /api/livestock`
 - `PATCH /api/livestock/:id`
 - `DELETE /api/livestock/:id`
+
+### Livestock & Full Tank Photos
+- `GET /api/livestock/:id/photos?order=asc|desc` — list progression photos for a livestock item
+- `POST /api/livestock/:id/photos` — upload `multipart/form-data` (`original`/`file`, optional `large` & `thumb`, `taken_at`, `title`, `notes`)
+- `GET /api/tank-photos?order=asc|desc` — list Full Tank Shots (FTS)
+- `POST /api/tank-photos` — upload `multipart/form-data` Full Tank Shot
+- `GET /api/photos?scope=tank|livestock&livestock_id=...` — list photos across scopes
+- `GET /api/photos/:id` / `PATCH /api/photos/:id` / `DELETE /api/photos/:id`
+- `GET /api/photos/:id/thumb` — serve thumbnail variant (falls back to large/original)
+- `GET /api/photos/:id/large` — serve large display variant (falls back to original)
+- `GET /api/photos/:id/original` — serve untouched full-resolution original (`?download=1` to download)
+
+Photos are stored on disk under `/data/photos/` organized into `originals/livestock/<id>-<name>/` and `originals/tank/YYYY-MM/` (with mirrored `large/` and `thumbs/` directories). Original camera EXIF metadata is preserved, EXIF `DateTimeOriginal` is used automatically when `taken_at` is omitted, and ReefLog XMP tags (`dc:title`, `dc:description`, `dc:subject`, `reeflog:*`) are embedded into JPEG, PNG, and VP8X WebP files.

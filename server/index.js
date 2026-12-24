@@ -10,8 +10,8 @@ import { mountMcpRoutes } from './mcp.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
-export function createServer({ dbPath, backupDirectory, apiKey = process.env.REEFLOG_API_KEY } = {}) {
-  const store = createDatabase(dbPath);
+export function createServer({ dbPath, backupDirectory, photoDirectory, apiKey = process.env.REEFLOG_API_KEY } = {}) {
+  const store = createDatabase(dbPath, { photoDirectory });
   const backups = createBackupManager(store, { backupDirectory });
   const closeStore = store.close;
   store.close = () => {

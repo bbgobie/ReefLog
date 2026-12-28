@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer } from '../server/index.js';
+import { DatabaseSync } from 'node:sqlite';
 
 async function startTestServer(options = {}) {
   const { app, store } = createServer({ dbPath: ':memory:', ...options });
@@ -227,6 +228,24 @@ test('SQLite backups can be configured, downloaded, retained, and restored', asy
     const restored = await restoredRes.json();
     assert.equal(restored.readings.length, 1);
     assert.equal(restored.readings[0].value, 8.6);
+
+    // Older backup missing livestock_notes and photos (and missing newer columns) still restores cleanly
+    const legacyBackupName = 'reeflog-20261201T000000000Z.sqlite';
+    const legacyBackupPath = path.join(backupDirectory, legacyBackupName);
+    srv.store.db.exec(`VACUUM INTO '${legacyBackupPath.replaceAll("'", "''")}'`);
+    const legacyDb = new DatabaseSync(legacyBackupPath);
+    legacyDb.exec('DROP TABLE IF EXISTS photos; DROP TABLE IF EXISTS livestock_notes;');
+    legacyDb.close();
+
+    const legacyRestoreRes = await fetch(
+      `${srv.baseUrl}/api/backups/${encodeURIComponent(legacyBackupName)}/restore`,
+      { method: 'POST' }
+    );
+    assert.equal(legacyRestoreRes.status, 200);
+    const afterLegacyRes = await fetch(`${srv.baseUrl}/api/readings?parameter=alkalinity`);
+    const afterLegacy = await afterLegacyRes.json();
+    assert.equal(afterLegacy.readings.length, 1);
+    assert.equal(afterLegacy.readings[0].value, 8.6);
   } finally {
     await srv.close();
     fs.rmSync(directory, { recursive: true, force: true });
@@ -367,6 +386,38 @@ test('MCP Streamable HTTP server exposes tools and resources to AI clients', asy
       arguments: { photo_id: mcpPhoto.id },
     });
     assert.equal(JSON.parse(delPhotoRes.content[0].text).deleted, true);
+
+    // Livestock edit & notes over time via MCP
+    const updLiveRes = await client.callTool({
+      name: 'update_livestock',
+      arguments: { livestock_id: liveItem.id, placement: 'Upper reef shelf', notes: 'High flow' },
+    });
+    assert.equal(JSON.parse(updLiveRes.content[0].text).item.placement, 'Upper reef shelf');
+
+    const addNoteRes = await client.callTool({
+      name: 'add_livestock_note',
+      arguments: { livestock_id: liveItem.id, note: 'New head splitting' },
+    });
+    const mcpNote = JSON.parse(addNoteRes.content[0].text).note;
+    assert.equal(mcpNote.source, 'mcp');
+
+    const listNotesRes = await client.callTool({
+      name: 'list_livestock_notes',
+      arguments: { livestock_id: liveItem.id },
+    });
+    assert.equal(JSON.parse(listNotesRes.content[0].text).notes.length, 1);
+
+    const delNoteRes = await client.callTool({
+      name: 'delete_livestock_note',
+      arguments: { note_id: mcpNote.id },
+    });
+    assert.equal(JSON.parse(delNoteRes.content[0].text).deleted, true);
+
+    const badMcpLive = await client.callTool({
+      name: 'add_livestock',
+      arguments: { name: '   ' },
+    });
+    assert.equal(badMcpLive.isError, true);
   } finally {
     await transport.close().catch(() => {});
     await client.close().catch(() => {});
@@ -547,6 +598,64 @@ test('Livestock and Full Tank Shot photo progression upload, variants, edit, and
     assert.equal(delRes.status, 200);
     const missingRes = await fetch(`${srv.baseUrl}/api/photos/${fts.id}/original`);
     assert.equal(missingRes.status, 404);
+
+    // Livestock editing & dated notes over time via REST API
+    const editLiveRes = await fetch(`${srv.baseUrl}/api/livestock/${coral.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Walt Disney Tenius',
+        species: 'Acropora tenuis',
+        notes: 'High PAR SPS',
+      }),
+    });
+    assert.equal(editLiveRes.status, 200);
+    const { item: editedCoral } = await editLiveRes.json();
+    assert.equal(editedCoral.name, 'Walt Disney Tenius');
+
+    const notePost = await fetch(`${srv.baseUrl}/api/livestock/${coral.id}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        noted_at: '2026-12-20T12:00:00.000Z',
+        note: 'Seeing bright yellow tips',
+      }),
+    });
+    assert.equal(notePost.status, 201);
+    const { note: createdNote } = await notePost.json();
+
+    const notesGet = await fetch(`${srv.baseUrl}/api/livestock/${coral.id}/notes`);
+    assert.equal(notesGet.status, 200);
+    const notesData = await notesGet.json();
+    assert.equal(notesData.notes.length, 1);
+    assert.equal(notesData.livestock.note_count, 1);
+
+    const notePatch = await fetch(`${srv.baseUrl}/api/livestock/notes/${createdNote.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: 'Bright yellow and pink tips' }),
+    });
+    assert.equal(notePatch.status, 200);
+
+    const noteDel = await fetch(`${srv.baseUrl}/api/livestock/notes/${createdNote.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(noteDel.status, 200);
+
+    // Whitespace-only livestock name rejected on create and update
+    const badCreate = await fetch(`${srv.baseUrl}/api/livestock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '   ' }),
+    });
+    assert.equal(badCreate.status, 400);
+
+    const badUpdate = await fetch(`${srv.baseUrl}/api/livestock/${coral.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: ' \t\n ' }),
+    });
+    assert.equal(badUpdate.status, 400);
   } finally {
     await srv.close();
   }

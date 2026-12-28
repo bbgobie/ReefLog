@@ -1,11 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, Fish, Images, Plus, Trash2, Upload, X } from 'lucide-react';
+import {
+  Calendar,
+  Camera,
+  Check,
+  Fish,
+  Images,
+  MessageSquarePlus,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api } from '../api.js';
 import { formatFullDateTime, formatShortDateTime, toLocalDateTimeInput } from '../utils/format.js';
 import { formatBytes } from '../utils/imageResize.js';
 import { AuthImage, buildPhotoFormData } from './AuthImage.jsx';
 import { PhotoLightbox } from './PhotoLightbox.jsx';
-import { PhotoUploadModal } from './PhotoUploadModal.jsx';
+import { PhotoUploadModal, UploadProgressBar } from './PhotoUploadModal.jsx';
 
 const CATEGORIES = [
   { value: 'coral', label: 'Coral' },
@@ -30,6 +42,9 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
   const [statusFilter, setStatusFilter] = useState('active');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [pendingLivestockId, setPendingLivestockId] = useState(null);
+  const [initialUploadProgress, setInitialUploadProgress] = useState(null);
+  const [successMsg, setSuccessMsg] = useState('');
   const [error, setError] = useState('');
   const [initialFile, setInitialFile] = useState(null);
   const [initialPreviewUrl, setInitialPreviewUrl] = useState('');
@@ -50,6 +65,20 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
   const [viewerItem, setViewerItem] = useState(null);
   const [viewerPhotos, setViewerPhotos] = useState([]);
   const [viewerInitialPhotoId, setViewerInitialPhotoId] = useState(null);
+
+  // Edit livestock modal state
+  const [editingItem, setEditingItem] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editSaving, setEditSaving] = useState(false);
+
+  // Dated notes modal state
+  const [notesTarget, setNotesTarget] = useState(null);
+  const [notesList, setNotesList] = useState([]);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [newNoteForm, setNewNoteForm] = useState({ noted_at: toLocalDateTimeInput(), note: '' });
+  const [noteSaving, setNoteSaving] = useState(false);
+  const [editingNoteId, setEditingNoteId] = useState(null);
+  const [editingNoteForm, setEditingNoteForm] = useState({ noted_at: '', note: '' });
 
   useEffect(() => {
     if (!initialFile) {
@@ -92,15 +121,132 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
     }
   };
 
+  const openNotesModal = async (item) => {
+    setNotesTarget(item);
+    setNewNoteForm({ noted_at: toLocalDateTimeInput(), note: '' });
+    setEditingNoteId(null);
+    setNotesLoading(true);
+    try {
+      const data = await api.getLivestockNotes(item.id, 'desc');
+      setNotesList(data.notes || []);
+    } catch (err) {
+      setError(err.message || 'Failed to load livestock notes');
+    } finally {
+      setNotesLoading(false);
+    }
+  };
+
+  const openEditModal = (item) => {
+    setEditingItem(item);
+    setEditForm({
+      name: item.name || '',
+      species: item.species || '',
+      category: item.category || 'coral',
+      quantity: item.quantity || 1,
+      acquired_at: toLocalDateTimeInput(item.acquired_at),
+      source_vendor: item.source_vendor || '',
+      placement: item.placement || '',
+      status: item.status || 'active',
+      notes: item.notes || '',
+    });
+  };
+
+  const handleSaveEdit = async (e) => {
+    e.preventDefault();
+    if (!editingItem || !editForm?.name.trim()) return;
+    setEditSaving(true);
+    setError('');
+    try {
+      await api.updateLivestock(editingItem.id, {
+        name: editForm.name.trim(),
+        species: editForm.species.trim() || null,
+        category: editForm.category,
+        quantity: Math.max(1, Number(editForm.quantity || 1)),
+        acquired_at: new Date(editForm.acquired_at).toISOString(),
+        source_vendor: editForm.source_vendor.trim() || null,
+        placement: editForm.placement.trim() || null,
+        status: editForm.status,
+        notes: editForm.notes.trim() || null,
+      });
+      setSuccessMsg(`Updated ${editForm.name.trim()}.`);
+      setEditingItem(null);
+      setEditForm(null);
+      await load();
+      onDataChanged();
+    } catch (err) {
+      setError(err.message || 'Failed to update livestock');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleAddNote = async (e) => {
+    e.preventDefault();
+    if (!notesTarget || !newNoteForm.note.trim()) return;
+    setNoteSaving(true);
+    setError('');
+    try {
+      await api.addLivestockNote(notesTarget.id, {
+        noted_at: new Date(newNoteForm.noted_at).toISOString(),
+        note: newNoteForm.note.trim(),
+      });
+      setNewNoteForm({ noted_at: toLocalDateTimeInput(), note: '' });
+      const data = await api.getLivestockNotes(notesTarget.id, 'desc');
+      setNotesList(data.notes || []);
+      await load();
+      onDataChanged();
+    } catch (err) {
+      setError(err.message || 'Failed to add note');
+    } finally {
+      setNoteSaving(false);
+    }
+  };
+
+  const handleSaveNoteEdit = async (noteId) => {
+    if (!editingNoteForm.note.trim()) return;
+    try {
+      await api.updateLivestockNote(noteId, {
+        noted_at: new Date(editingNoteForm.noted_at).toISOString(),
+        note: editingNoteForm.note.trim(),
+      });
+      setEditingNoteId(null);
+      const data = await api.getLivestockNotes(notesTarget.id, 'desc');
+      setNotesList(data.notes || []);
+      await load();
+      onDataChanged();
+    } catch (err) {
+      setError(err.message || 'Failed to update note');
+    }
+  };
+
+  const handleDeleteNote = async (noteId) => {
+    if (!window.confirm('Delete this dated note?')) return;
+    try {
+      await api.deleteLivestockNote(noteId);
+      const data = await api.getLivestockNotes(notesTarget.id, 'desc');
+      setNotesList(data.notes || []);
+      await load();
+      onDataChanged();
+    } catch (err) {
+      setError(err.message || 'Failed to delete note');
+    }
+  };
+
   const handleAdd = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
+    const targetName = form.name.trim();
+    const attachedSize = initialFile?.size || 0;
     setSaving(true);
     setError('');
+    setSuccessMsg('');
+    if (initialFile) {
+      setInitialUploadProgress({ phase: 'preparing', loaded: 0, total: attachedSize, percent: 0 });
+    }
     try {
       const acquiredIso = new Date(form.acquired_at).toISOString();
-      const created = await api.createLivestock({
-        name: form.name.trim(),
+      const payload = {
+        name: targetName,
         species: form.species.trim() || null,
         category: form.category,
         quantity: Number(form.quantity || 1),
@@ -109,14 +255,38 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
         placement: form.placement.trim() || null,
         status: form.status,
         notes: form.notes.trim() || null,
-      });
-      if (initialFile && created?.item?.id) {
-        const fd = await buildPhotoFormData(initialFile, {
-          takenAt: acquiredIso,
-          title: 'Added to tank',
-        });
-        await api.uploadLivestockPhoto(created.item.id, fd);
+      };
+
+      let targetId = pendingLivestockId;
+      if (targetId) {
+        const updated = await api.updateLivestock(targetId, payload);
+        targetId = updated?.item?.id || targetId;
+      } else {
+        const created = await api.createLivestock(payload);
+        targetId = created?.item?.id || null;
+        if (targetId) setPendingLivestockId(targetId);
       }
+
+      if (initialFile && targetId) {
+        try {
+          const fd = await buildPhotoFormData(initialFile, {
+            takenAt: acquiredIso,
+            title: 'Added to tank',
+          });
+          await api.uploadLivestockPhoto(targetId, fd, (prog) => setInitialUploadProgress(prog));
+        } catch (photoErr) {
+          try {
+            await api.deleteLivestock(targetId);
+            setPendingLivestockId(null);
+          } catch {
+            // Keep pendingLivestockId so retrying reuses this record instead of duplicating it
+          }
+          await load();
+          throw photoErr;
+        }
+      }
+
+      setPendingLivestockId(null);
       setForm({
         name: '',
         species: '',
@@ -132,10 +302,16 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
       if (initialFileRef.current) initialFileRef.current.value = '';
       await load();
       onDataChanged();
+      setSuccessMsg(
+        attachedSize > 0
+          ? `Added ${targetName} and uploaded photo (${formatBytes(attachedSize)}).`
+          : `Added ${targetName}.`
+      );
     } catch (err) {
       setError(err.message);
     } finally {
       setSaving(false);
+      setInitialUploadProgress(null);
     }
   };
 
@@ -150,7 +326,7 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
   };
 
   const handleDelete = async (id) => {
-    if (!window.confirm('Remove this livestock entry and all of its photos?')) return;
+    if (!window.confirm('Remove this livestock entry and all of its photos and notes?')) return;
     try {
       await api.deleteLivestock(id);
       if (viewerItem?.id === id) {
@@ -164,14 +340,20 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
     }
   };
 
-  const handleUploadLivestockPhoto = async (fd) => {
+  const handleUploadLivestockPhoto = async (fd, onProgress) => {
     if (!uploadTarget) return;
-    const res = await api.uploadLivestockPhoto(uploadTarget.id, fd);
+    const targetName = uploadTarget.name;
+    const res = await api.uploadLivestockPhoto(uploadTarget.id, fd, onProgress);
     await load();
     if (viewerItem && viewerItem.id === uploadTarget.id) {
       await loadViewerPhotos(uploadTarget, res?.photo?.id || null);
     }
     onDataChanged();
+    setSuccessMsg(
+      res?.photo?.original_size
+        ? `Photo uploaded for ${targetName} (${formatBytes(res.photo.original_size)} original archived).`
+        : `Photo uploaded for ${targetName}.`
+    );
   };
 
   return (
@@ -179,6 +361,18 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
       {error && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
           {error}
+        </div>
+      )}
+      {successMsg && (
+        <div className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-300">
+          <span>{successMsg}</span>
+          <button
+            type="button"
+            onClick={() => setSuccessMsg('')}
+            className="text-emerald-300/80 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -189,7 +383,7 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
           Add Livestock
         </h2>
         <p className="mb-4 text-xs text-slate-400">
-          Log corals, fish, and invertebrates — upload dated photos to track growth and coloration over time.
+          Log corals, fish, and invertebrates — upload dated photos and notes to track growth, placement, and coloration over time.
         </p>
 
         <form onSubmit={handleAdd} className="grid gap-3 sm:grid-cols-4">
@@ -273,7 +467,7 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
           </div>
           <input
             type="text"
-            placeholder="Notes (acclimation, lighting/flow needs, coral behavior...)"
+            placeholder="Description / Notes (acclimation, lighting/flow needs, coral behavior...)"
             value={form.notes}
             onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
             className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 sm:col-span-3"
@@ -286,7 +480,7 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
               className="hidden"
               onChange={(e) => setInitialFile(e.target.files?.[0] || null)}
             />
-            {initialPreviewUrl ? (
+            {initialFile && initialPreviewUrl ? (
               <div className="flex w-full items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-1.5">
                 <img
                   src={initialPreviewUrl}
@@ -319,6 +513,11 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
               </button>
             )}
           </div>
+          {initialUploadProgress && (
+            <div className="sm:col-span-4">
+              <UploadProgressBar progress={initialUploadProgress} />
+            </div>
+          )}
         </form>
       </section>
 
@@ -368,6 +567,7 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
               const stMeta = STATUSES.find((s) => s.value === item.status) || STATUSES[0];
               const latestPhoto = item.latest_photo;
               const photoCount = item.photo_count || 0;
+              const noteCount = item.note_count || 0;
               return (
                 <div
                   key={item.id}
@@ -410,7 +610,7 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
 
                     <div className="p-4">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
+                        <div className="min-w-0">
                           <h3 className="font-semibold text-white">
                             {item.quantity > 1 ? `${item.quantity}× ` : ''}
                             {item.name}
@@ -419,9 +619,19 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
                             <div className="text-xs italic text-slate-400">{item.species}</div>
                           )}
                         </div>
-                        <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] uppercase tracking-wider text-slate-300">
-                          {item.category}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] uppercase tracking-wider text-slate-300">
+                            {item.category}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                            title="Edit livestock details"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="mt-3 space-y-1 text-xs text-slate-400">
@@ -429,6 +639,14 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
                         {item.placement && <div>Placement: {item.placement}</div>}
                         {item.source_vendor && <div>Source: {item.source_vendor}</div>}
                         {item.notes && <div className="pt-1 text-slate-300">{item.notes}</div>}
+                        {item.latest_note && (
+                          <div className="mt-2 rounded-lg border border-slate-800/80 bg-slate-900/60 px-2.5 py-1.5 text-[11px] text-slate-300">
+                            <span className="font-medium text-cyan-300">
+                              Note ({formatShortDateTime(item.latest_note.noted_at)}):
+                            </span>{' '}
+                            {item.latest_note.note}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -446,7 +664,16 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
                       ))}
                     </select>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openNotesModal(item)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:text-cyan-300"
+                        title="Add or view dated notes over time"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                        Notes{noteCount > 0 ? ` (${noteCount})` : ''}
+                      </button>
                       {photoCount > 0 && (
                         <button
                           type="button"
@@ -455,7 +682,7 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
                           title="View progression timeline"
                         >
                           <Images className="h-3.5 w-3.5" />
-                          Progression
+                          Photos
                         </button>
                       )}
                       <button
@@ -483,6 +710,309 @@ export function LivestockTab({ refreshToken, onDataChanged }) {
           </div>
         )}
       </section>
+
+      {/* Edit Livestock Modal */}
+      {editingItem && editForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div className="max-h-[92vh] w-full max-w-xl overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+              <h2 className="flex items-center gap-2 text-base font-semibold text-white">
+                <Pencil className="h-4 w-4 text-amber-400" />
+                Edit Livestock — {editingItem.name}
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingItem(null);
+                  setEditForm(null);
+                }}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEdit} className="max-h-[calc(92vh-72px)] space-y-3 overflow-y-auto p-5">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-slate-300">Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={editForm.name}
+                    onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Species / Morph
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.species}
+                    onChange={(e) => setEditForm((f) => ({ ...f, species: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <div className="flex-1">
+                    <label className="mb-1 block text-xs font-medium text-slate-300">Category</label>
+                    <select
+                      value={editForm.category}
+                      onChange={(e) => setEditForm((f) => ({ ...f, category: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c.value} value={c.value}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="w-20">
+                    <label className="mb-1 block text-xs font-medium text-slate-300">Qty</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editForm.quantity}
+                      onChange={(e) => setEditForm((f) => ({ ...f, quantity: e.target.value }))}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-2.5 py-2 text-sm text-white"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">Added Date</label>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={editForm.acquired_at}
+                    onChange={(e) => setEditForm((f) => ({ ...f, acquired_at: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">Status</label>
+                  <select
+                    value={editForm.status}
+                    onChange={(e) => setEditForm((f) => ({ ...f, status: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  >
+                    {STATUSES.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">Placement</label>
+                  <input
+                    type="text"
+                    value={editForm.placement}
+                    onChange={(e) => setEditForm((f) => ({ ...f, placement: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Vendor / Source
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.source_vendor}
+                    onChange={(e) => setEditForm((f) => ({ ...f, source_vendor: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Description / General Notes
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={editForm.notes}
+                    onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))}
+                    placeholder="Acclimation, lighting/flow needs, coral behavior..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 border-t border-slate-800 pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingItem(null);
+                    setEditForm(null);
+                  }}
+                  className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSaving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {editSaving ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Livestock Notes Over Time Modal */}
+      {notesTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-800 bg-slate-900 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-semibold text-white">
+                  <MessageSquarePlus className="h-4 w-4 text-cyan-400" />
+                  Notes Over Time — {notesTarget.name}
+                </h2>
+                {notesTarget.species && (
+                  <p className="text-xs italic text-slate-400">{notesTarget.species}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotesTarget(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="max-h-[calc(92vh-72px)] space-y-5 overflow-y-auto p-5">
+              <form
+                onSubmit={handleAddNote}
+                className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                    <Calendar className="h-3.5 w-3.5 text-cyan-400" />
+                    Note Date & Time
+                  </label>
+                  <input
+                    type="datetime-local"
+                    required
+                    value={newNoteForm.noted_at}
+                    onChange={(e) => setNewNoteForm((f) => ({ ...f, noted_at: e.target.value }))}
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                  />
+                </div>
+                <textarea
+                  rows={2}
+                  required
+                  placeholder="Add an observation (growth, polyp extension, placement move, feeding, treatment...)"
+                  value={newNoteForm.note}
+                  onChange={(e) => setNewNoteForm((f) => ({ ...f, note: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={noteSaving || !newNoteForm.note.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {noteSaving ? 'Saving...' : 'Add Note'}
+                  </button>
+                </div>
+              </form>
+
+              {notesLoading ? (
+                <div className="py-6 text-center text-xs text-slate-400">Loading notes...</div>
+              ) : notesList.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  No dated notes logged yet for {notesTarget.name}.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {notesList.map((n) => (
+                    <div
+                      key={n.id}
+                      className="rounded-xl border border-slate-800 bg-slate-950/50 p-3"
+                    >
+                      {editingNoteId === n.id ? (
+                        <div className="space-y-2">
+                          <input
+                            type="datetime-local"
+                            value={editingNoteForm.noted_at}
+                            onChange={(e) =>
+                              setEditingNoteForm((f) => ({ ...f, noted_at: e.target.value }))
+                            }
+                            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                          />
+                          <textarea
+                            rows={2}
+                            value={editingNoteForm.note}
+                            onChange={(e) =>
+                              setEditingNoteForm((f) => ({ ...f, note: e.target.value }))
+                            }
+                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                          />
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingNoteId(null)}
+                              className="rounded-lg border border-slate-700 px-2.5 py-1 text-xs text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveNoteEdit(n.id)}
+                              className="rounded-lg bg-cyan-600 px-2.5 py-1 text-xs font-semibold text-white"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-semibold text-cyan-300">
+                              {formatFullDateTime(n.noted_at)}
+                            </div>
+                            <p className="whitespace-pre-wrap text-xs text-slate-200">{n.note}</p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingNoteId(n.id);
+                                setEditingNoteForm({
+                                  noted_at: toLocalDateTimeInput(n.noted_at),
+                                  note: n.note,
+                                });
+                              }}
+                              className="rounded-lg p-1 text-slate-500 hover:bg-slate-800 hover:text-white"
+                              title="Edit note"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteNote(n.id)}
+                              className="rounded-lg p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400"
+                              title="Delete note"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <PhotoUploadModal
         open={Boolean(uploadTarget)}

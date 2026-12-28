@@ -4,6 +4,8 @@ import path from 'node:path';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BACKUP_NAME = /^reeflog-\d{8}T\d{9}Z(?:-\d+)?\.sqlite$/;
+const CORE_TABLES = new Set(['settings', 'parameters', 'readings']);
+
 const TABLES = [
   'settings',
   'parameters',
@@ -13,10 +15,12 @@ const TABLES = [
   'maintenance_logs',
   'dosing_logs',
   'livestock',
+  'livestock_notes',
   'photos',
 ];
 const DELETE_ORDER = [
   'photos',
+  'livestock_notes',
   'readings',
   'maintenance_logs',
   'dosing_logs',
@@ -137,12 +141,41 @@ export function createBackupManager(store, { backupDirectory } = {}) {
         throw new Error('Backup contains invalid foreign key references');
       }
 
+      const sourceTables = new Set(
+        db
+          .prepare("SELECT name FROM restore_source.sqlite_master WHERE type = 'table'")
+          .all()
+          .map((row) => row.name)
+      );
+
+      const copyPlan = [];
       for (const table of TABLES) {
-        const targetColumns = db.prepare(`PRAGMA main.table_info(${table})`).all().map((row) => row.name);
-        const sourceColumns = db.prepare(`PRAGMA restore_source.table_info(${table})`).all().map((row) => row.name);
-        if (!targetColumns.length || targetColumns.join('\0') !== sourceColumns.join('\0')) {
+        const targetInfo = db.prepare(`PRAGMA main.table_info(${table})`).all();
+        if (!targetInfo.length) {
+          throw new Error(`Target schema missing table: ${table}`);
+        }
+        if (!sourceTables.has(table)) {
+          if (CORE_TABLES.has(table)) {
+            throw new Error(`Backup schema is incompatible for table: ${table}`);
+          }
+          continue;
+        }
+        const sourceNames = new Set(
+          db.prepare(`PRAGMA restore_source.table_info(${table})`).all().map((row) => row.name)
+        );
+        const commonColumns = targetInfo
+          .filter((col) => sourceNames.has(col.name))
+          .map((col) => col.name);
+        if (!commonColumns.length) {
           throw new Error(`Backup schema is incompatible for table: ${table}`);
         }
+        const missingRequired = targetInfo.filter(
+          (col) => !sourceNames.has(col.name) && col.notnull === 1 && col.dflt_value === null
+        );
+        if (missingRequired.length) {
+          throw new Error(`Backup schema is incompatible for table: ${table}`);
+        }
+        copyPlan.push({ table, commonColumns });
       }
 
       db.exec('BEGIN IMMEDIATE');
@@ -150,17 +183,18 @@ export function createBackupManager(store, { backupDirectory } = {}) {
       for (const table of DELETE_ORDER) {
         db.exec(`DELETE FROM main.${table}`);
       }
-      for (const table of TABLES) {
-        const columns = db.prepare(`PRAGMA main.table_info(${table})`).all().map((row) => row.name);
-        const columnList = columns.map((column) => `"${column}"`).join(', ');
+      for (const { table, commonColumns } of copyPlan) {
+        const columnList = commonColumns.map((column) => `"${column}"`).join(', ');
         db.exec(
           `INSERT INTO main.${table} (${columnList}) SELECT ${columnList} FROM restore_source.${table}`
         );
       }
       db.exec('DELETE FROM main.sqlite_sequence');
-      db.exec(
-        'INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM restore_source.sqlite_sequence'
-      );
+      if (sourceTables.has('sqlite_sequence')) {
+        db.exec(
+          'INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM restore_source.sqlite_sequence'
+        );
+      }
       if (db.prepare('PRAGMA main.foreign_key_check').all().length) {
         throw new Error('Restored data contains invalid foreign key references');
       }

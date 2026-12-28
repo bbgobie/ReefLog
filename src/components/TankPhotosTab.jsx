@@ -5,12 +5,15 @@ import { formatFullDateTime, toLocalDateTimeInput } from '../utils/format.js';
 import { formatBytes, formatDayOffset, readExifCaptureDate } from '../utils/imageResize.js';
 import { AuthImage, buildPhotoFormData } from './AuthImage.jsx';
 import { PhotoLightbox } from './PhotoLightbox.jsx';
+import { UploadProgressBar } from './PhotoUploadModal.jsx';
 
 export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataChanged }) {
   const fileInputRef = useRef(null);
   const [photos, setPhotos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [successMsg, setSuccessMsg] = useState('');
   const [error, setError] = useState('');
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'timeline'
   const [dragOver, setDragOver] = useState(false);
@@ -80,7 +83,10 @@ export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataC
       setError('Select a full tank shot image to upload.');
       return;
     }
+    const fileSize = file.size;
     setUploading(true);
+    setUploadProgress({ phase: 'preparing', loaded: 0, total: fileSize, percent: 0 });
+    setSuccessMsg('');
     setError('');
     try {
       const fd = await buildPhotoFormData(file, {
@@ -88,7 +94,7 @@ export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataC
         title: title.trim() || null,
         notes: notes.trim() || null,
       });
-      await api.uploadTankPhoto(fd);
+      await api.uploadTankPhoto(fd, (prog) => setUploadProgress(prog));
       setFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setTakenAt(toLocalDateTimeInput());
@@ -97,10 +103,12 @@ export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataC
       setNotes('');
       await load();
       onDataChanged();
+      setSuccessMsg(`Full tank shot saved (${formatBytes(fileSize)} original archived).`);
     } catch (err) {
       setError(err.message || 'Failed to upload full tank shot');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -132,6 +140,18 @@ export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataC
       {error && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
           {error}
+        </div>
+      )}
+      {successMsg && (
+        <div className="flex items-center justify-between rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-300">
+          <span>{successMsg}</span>
+          <button
+            type="button"
+            onClick={() => setSuccessMsg('')}
+            className="text-emerald-300/80 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -171,7 +191,7 @@ export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataC
               className="hidden"
               onChange={(e) => pickFile(e.target.files?.[0])}
             />
-            {previewUrl ? (
+            {file && previewUrl ? (
               <div className="relative w-full">
                 <img
                   src={previewUrl}
@@ -264,6 +284,12 @@ export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataC
               />
             </div>
 
+            {uploadProgress && (
+              <div className="sm:col-span-2">
+                <UploadProgressBar progress={uploadProgress} />
+              </div>
+            )}
+
             <div className="flex items-end justify-end sm:col-span-2">
               <button
                 type="submit"
@@ -271,7 +297,7 @@ export function TankPhotosTab({ tankName = 'My Reef Tank', refreshToken, onDataC
                 className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-5 py-2 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
               >
                 <Upload className="h-4 w-4" />
-                {uploading ? 'Processing & Uploading...' : 'Save Tank Shot'}
+                {uploading ? 'Uploading...' : 'Save Tank Shot'}
               </button>
             </div>
           </div>

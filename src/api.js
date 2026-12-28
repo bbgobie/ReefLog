@@ -41,6 +41,64 @@ async function request(path, options = {}) {
   return data;
 }
 
+function uploadWithProgress(path, formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', path);
+    const apiKey = getStoredApiKey();
+    if (apiKey) {
+      xhr.setRequestHeader('X-API-Key', apiKey);
+    }
+
+    let lastLoaded = 0;
+    let lastTotal = 0;
+
+    xhr.upload.onprogress = (event) => {
+      if (!onProgress || !event.lengthComputable) return;
+      lastLoaded = event.loaded;
+      lastTotal = event.total;
+      const percent = Math.min(100, Math.round((event.loaded / event.total) * 100));
+      onProgress({
+        phase: event.loaded >= event.total ? 'processing' : 'uploading',
+        loaded: event.loaded,
+        total: event.total,
+        percent,
+      });
+    };
+
+    xhr.upload.onload = () => {
+      onProgress?.({
+        phase: 'processing',
+        loaded: lastLoaded,
+        total: lastTotal,
+        percent: 100,
+      });
+    };
+
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else {
+        const err = new Error((data && data.error) || `Upload failed (${xhr.status})`);
+        err.status = xhr.status;
+        reject(err);
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading photo'));
+    };
+
+    xhr.send(formData);
+  });
+}
+
 export const api = {
   getSummary: () => request('/api/summary'),
   getHistory: ({ days, parameter } = {}) => {
@@ -162,12 +220,26 @@ export const api = {
   // Livestock & Full Tank Photos
   getLivestockPhotos: (livestockId, order = 'desc') =>
     request(`/api/livestock/${livestockId}/photos?order=${encodeURIComponent(order)}`),
-  uploadLivestockPhoto: (livestockId, formData) =>
-    request(`/api/livestock/${livestockId}/photos`, { method: 'POST', body: formData }),
+  uploadLivestockPhoto: (livestockId, formData, onProgress) =>
+    uploadWithProgress(`/api/livestock/${livestockId}/photos`, formData, onProgress),
   getTankPhotos: (order = 'desc') =>
     request(`/api/tank-photos?order=${encodeURIComponent(order)}`),
-  uploadTankPhoto: (formData) =>
-    request('/api/tank-photos', { method: 'POST', body: formData }),
+  uploadTankPhoto: (formData, onProgress) =>
+    uploadWithProgress('/api/tank-photos', formData, onProgress),
+  getLivestockNotes: (livestockId, order = 'desc') =>
+    request(`/api/livestock/${livestockId}/notes?order=${encodeURIComponent(order)}`),
+  addLivestockNote: (livestockId, payload) =>
+    request(`/api/livestock/${livestockId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, source: 'web' }),
+    }),
+  updateLivestockNote: (noteId, payload) =>
+    request(`/api/livestock/notes/${noteId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteLivestockNote: (noteId) =>
+    request(`/api/livestock/notes/${noteId}`, { method: 'DELETE' }),
   updatePhoto: (id, payload) =>
     request(`/api/photos/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deletePhoto: (id) =>

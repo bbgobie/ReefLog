@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Component, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   CalendarClock,
@@ -48,6 +48,44 @@ const EVENT_FILTERS = [
   { value: 'tank_photo', label: 'Tank Shots' },
   { value: 'none', label: 'Off' },
 ];
+
+class TabErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 p-6 text-sm text-rose-200">
+          <div className="font-semibold text-white">Something went wrong rendering this view</div>
+          <p className="mt-1 text-xs text-rose-300">
+            {this.state.error.message || 'Unexpected rendering error'}
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="mt-3 rounded-xl border border-rose-400/40 bg-rose-500/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500/30"
+          >
+            Retry View
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -282,6 +320,7 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 pt-6 sm:px-6">
+        <TabErrorBoundary resetKey={activeTab}>
         {error && (
           <div className="mb-5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
             {error}
@@ -622,6 +661,7 @@ export default function App() {
             onDataChanged={triggerRefresh}
           />
         )}
+        </TabErrorBoundary>
       </main>
 
       <LogModal

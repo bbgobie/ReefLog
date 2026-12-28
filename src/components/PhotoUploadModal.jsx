@@ -4,6 +4,44 @@ import { toLocalDateTimeInput } from '../utils/format.js';
 import { formatBytes, readExifCaptureDate } from '../utils/imageResize.js';
 import { buildPhotoFormData } from './AuthImage.jsx';
 
+export function UploadProgressBar({ progress }) {
+  if (!progress) return null;
+  const pct = progress.phase === 'preparing' ? 12 : Math.max(0, Math.min(100, progress.percent || 0));
+  let label = 'Preparing thumbnail & large preview...';
+  if (progress.phase === 'uploading') {
+    label =
+      progress.total > 0
+        ? `Uploading ${formatBytes(progress.loaded)} / ${formatBytes(progress.total)} (${pct}%)`
+        : `Uploading (${pct}%)`;
+  } else if (progress.phase === 'processing') {
+    label =
+      progress.total > 0
+        ? `Uploaded ${formatBytes(progress.total)} (100%) — saving & embedding metadata...`
+        : 'Uploaded (100%) — saving & embedding metadata...';
+  }
+
+  return (
+    <div className="space-y-1.5 rounded-xl border border-cyan-500/30 bg-cyan-950/25 p-3">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-cyan-200">{label}</span>
+        <span className="font-mono text-[11px] font-semibold text-cyan-300">
+          {progress.phase === 'preparing' ? '…' : `${pct}%`}
+        </span>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+        <div
+          className={`h-full rounded-full transition-all duration-150 ${
+            progress.phase === 'processing'
+              ? 'animate-pulse bg-emerald-400'
+              : 'bg-gradient-to-r from-cyan-500 to-blue-500'
+          }`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
 export function PhotoUploadModal({
   open,
   title = 'Log Progression Photo',
@@ -18,6 +56,7 @@ export function PhotoUploadModal({
   const [photoTitle, setPhotoTitle] = useState('');
   const [notes, setNotes] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const [dragOver, setDragOver] = useState(false);
   const [exifDateUsed, setExifDateUsed] = useState(false);
   const [error, setError] = useState('');
@@ -31,6 +70,7 @@ export function PhotoUploadModal({
       setExifDateUsed(false);
       setError('');
       setUploading(false);
+      setUploadProgress(null);
     }
   }, [open]);
 
@@ -69,6 +109,7 @@ export function PhotoUploadModal({
       return;
     }
     setUploading(true);
+    setUploadProgress({ phase: 'preparing', loaded: 0, total: file.size, percent: 0 });
     setError('');
     try {
       const fd = await buildPhotoFormData(file, {
@@ -76,12 +117,13 @@ export function PhotoUploadModal({
         title: photoTitle.trim() || null,
         notes: notes.trim() || null,
       });
-      await onUpload(fd);
+      await onUpload(fd, (prog) => setUploadProgress(prog));
       onClose();
     } catch (err) {
       setError(err.message || 'Failed to upload photo');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -143,7 +185,7 @@ export function PhotoUploadModal({
               className="hidden"
               onChange={(e) => pickFile(e.target.files?.[0])}
             />
-            {previewUrl ? (
+            {file && previewUrl ? (
               <div className="space-y-2">
                 <img
                   src={previewUrl}
@@ -223,11 +265,14 @@ export function PhotoUploadModal({
             />
           </div>
 
+          <UploadProgressBar progress={uploadProgress} />
+
           <div className="flex justify-end gap-2 border-t border-slate-800 pt-3">
             <button
               type="button"
+              disabled={uploading}
               onClick={onClose}
-              className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+              className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:text-white disabled:opacity-50"
             >
               Cancel
             </button>

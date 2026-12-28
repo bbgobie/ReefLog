@@ -104,7 +104,7 @@ const dosingChannelCreateSchema = z.object({
 const dosingChannelUpdateSchema = dosingChannelCreateSchema.partial();
 
 const livestockCreateSchema = z.object({
-  name: z.string().min(1).max(120),
+  name: z.string().trim().min(1).max(120),
   species: z.string().max(120).nullable().optional(),
   category: z.enum(['coral', 'fish', 'invert', 'anemone', 'macroalgae', 'other']).optional().default('coral'),
   quantity: z.number().int().min(1).optional().default(1),
@@ -116,6 +116,17 @@ const livestockCreateSchema = z.object({
 });
 
 const livestockUpdateSchema = livestockCreateSchema.partial();
+
+const livestockNoteCreateSchema = z.object({
+  noted_at: z.string().optional(),
+  note: z.string().trim().min(1).max(2000),
+  source: z.string().max(32).optional().default('api'),
+});
+
+const livestockNoteUpdateSchema = z.object({
+  noted_at: z.string().optional(),
+  note: z.string().trim().min(1).max(2000).optional(),
+});
 
 const photoUpdateSchema = z.object({
   taken_at: z.string().optional(),
@@ -223,6 +234,14 @@ export function buildOpenApiSpec(baseUrl = '') {
       '/api/livestock': {
         get: { summary: 'List tank livestock inventory', responses: { 200: { description: 'Livestock list' } } },
         post: { summary: 'Add new fish, coral, or invertebrate', responses: { 201: { description: 'Created livestock' } } },
+      },
+      '/api/livestock/{id}': {
+        patch: { summary: 'Update livestock name, species, placement, status, or notes', responses: { 200: { description: 'Updated livestock' } } },
+        delete: { summary: 'Delete livestock and attached photos/notes', responses: { 200: { description: 'Deleted' } } },
+      },
+      '/api/livestock/{id}/notes': {
+        get: { summary: 'List dated progression notes for a livestock entry', responses: { 200: { description: 'Livestock notes' } } },
+        post: { summary: 'Add a dated progression note for a livestock entry', responses: { 201: { description: 'Created note' } } },
       },
       '/api/livestock/{id}/photos': {
         get: { summary: 'List progression photos for a livestock entry', responses: { 200: { description: 'Livestock photos' } } },
@@ -528,6 +547,7 @@ export function createApiRouter(store, backups) {
       dosing_channels: store.listDosingChannels(),
       dosing_logs: store.listDosingLogs({ limit: 2000 }),
       livestock: store.listLivestock(),
+      livestock_notes: store.listLivestockNotes(null, { limit: 5000 }),
       photos: store.listPhotos({ limit: 5000 }),
     });
   });
@@ -734,6 +754,52 @@ export function createApiRouter(store, backups) {
   router.delete('/livestock/:id', (req, res) => {
     const ok = store.deleteLivestock(req.params.id);
     if (!ok) return res.status(404).json({ error: 'Livestock item not found' });
+    res.json({ ok: true });
+  });
+
+  // --- Livestock Notes Over Time ---
+  router.get('/livestock/:id/notes', (req, res) => {
+    const item = store.getLivestock(req.params.id);
+    if (!item) return res.status(404).json({ error: 'Livestock item not found' });
+    const notes = store.listLivestockNotes(item.id, {
+      order: req.query.order || 'desc',
+      limit: req.query.limit ? Number(req.query.limit) : 500,
+    });
+    res.json({ livestock: item, notes });
+  });
+
+  router.post('/livestock/:id/notes', (req, res) => {
+    const item = store.getLivestock(req.params.id);
+    if (!item) return res.status(404).json({ error: 'Livestock item not found' });
+    const parsed = livestockNoteCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid livestock note payload', details: parsed.error.flatten() });
+    }
+    try {
+      const note = store.addLivestockNote(item.id, parsed.data);
+      res.status(201).json({ note });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/livestock/notes/:noteId', (req, res) => {
+    const parsed = livestockNoteUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid livestock note update', details: parsed.error.flatten() });
+    }
+    try {
+      const note = store.updateLivestockNote(req.params.noteId, parsed.data);
+      if (!note) return res.status(404).json({ error: 'Livestock note not found' });
+      res.json({ note });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/livestock/notes/:noteId', (req, res) => {
+    const ok = store.deleteLivestockNote(req.params.noteId);
+    if (!ok) return res.status(404).json({ error: 'Livestock note not found' });
     res.json({ ok: true });
   });
 

@@ -15,8 +15,8 @@ Self-hosted reef tank parameter, maintenance, automated dosing, and livestock lo
 - **Automated Doser Settings & Change History**
   - Designed for automated dosing pumps: tracks what each channel is currently set to (`mL/day`, supplement, linked parameter) and automatically logs `previous -> new` change records whenever you adjust a dose.
 - **Livestock Inventory & Progression Photos**
-  - Track corals, fish, invertebrates, anemones, and macroalgae with acquisition date, placement, vendor, status (`active`, `quarantine`, `rehomed`, `passed`), and notes.
-  - Upload dated photos for each specimen to track growth and coloration over time. Photos are organized under `/data/photos/` (`originals/livestock/<id>-<name>/` and `originals/tank/YYYY-MM/`), preserve original EXIF camera metadata, auto-detect EXIF capture dates, and embed ReefLog XMP metadata (tank name, livestock name, species, category, placement, and notes) directly into JPEG/PNG/VP8X files alongside optimized thumbnails and large display views.
+  - Track corals, fish, invertebrates, anemones, and macroalgae with acquisition date, placement, vendor, status (`active`, `quarantine`, `rehomed`, `passed`), editable details, and dated observation notes over time.
+  - Upload dated photos for each specimen (with live upload progress) to track growth and coloration over time. Photos are organized under `/data/photos/` (`originals/livestock/<id>-<name>/` and `originals/tank/YYYY-MM/`), preserve original EXIF camera metadata, auto-detect EXIF capture dates, and embed ReefLog XMP metadata (tank name, livestock name, species, category, placement, and notes) directly into JPEG/PNG/VP8X files alongside optimized thumbnails and large display views.
 - **Full Tank Shots (FTS) & Tank Progression**
   - Dedicated **Tank Photos** gallery and chronological timeline (`Day 0` -> `Day N`) with side-by-side Before & After comparison, metadata editing, and full-original download.
 - **Automated SQLite Backups**

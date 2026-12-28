@@ -381,6 +381,19 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
 
     CREATE INDEX IF NOT EXISTS idx_photos_livestock_taken
       ON photos (livestock_id, taken_at DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS livestock_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      livestock_id INTEGER NOT NULL REFERENCES livestock(id) ON DELETE CASCADE,
+      noted_at TEXT NOT NULL,
+      note TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'web',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_livestock_notes_time
+      ON livestock_notes (livestock_id, noted_at DESC, id DESC);
   `);
 
   const photoCols = db.prepare('PRAGMA table_info(photos)').all().map((c) => c.name);
@@ -1725,12 +1738,28 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
       }
     }
 
+    const noteMap = new Map();
+    const noteRows = db
+      .prepare('SELECT * FROM livestock_notes ORDER BY noted_at DESC, id DESC')
+      .all();
+    for (const n of noteRows) {
+      const entry = noteMap.get(n.livestock_id);
+      if (!entry) {
+        noteMap.set(n.livestock_id, { count: 1, latest: n });
+      } else {
+        entry.count += 1;
+      }
+    }
+
     return rows.map((row) => {
       const stats = photoMap.get(row.id);
+      const noteStats = noteMap.get(row.id);
       return {
         ...row,
         photo_count: stats ? stats.count : 0,
         latest_photo: stats ? stats.latest : null,
+        note_count: noteStats ? noteStats.count : 0,
+        latest_note: noteStats ? noteStats.latest : null,
       };
     });
   }
@@ -1746,14 +1775,28 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
         "SELECT * FROM photos WHERE scope = 'livestock' AND livestock_id = ? ORDER BY taken_at DESC, id DESC LIMIT 1"
       )
       .get(row.id);
+    const noteCountRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM livestock_notes WHERE livestock_id = ?')
+      .get(row.id);
+    const latestNoteRow = db
+      .prepare(
+        'SELECT * FROM livestock_notes WHERE livestock_id = ? ORDER BY noted_at DESC, id DESC LIMIT 1'
+      )
+      .get(row.id);
     return {
       ...row,
       photo_count: countRow.cnt,
       latest_photo: formatPhotoRow(latestRow),
+      note_count: noteCountRow.cnt,
+      latest_note: latestNoteRow || null,
     };
   }
 
   function createLivestock(data) {
+    const trimmedName = String(data.name || '').trim();
+    if (!trimmedName) {
+      throw new Error('Livestock name is required');
+    }
     const nowIso = new Date().toISOString();
     const acquiredAt = normalizeMeasuredAt(data.acquired_at);
     const res = db.prepare(`
@@ -1761,7 +1804,7 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
         name, species, category, quantity, acquired_at, source_vendor, placement, status, notes, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      String(data.name).trim(),
+      trimmedName,
       data.species ? String(data.species).trim() : null,
       String(data.category || 'coral').trim().toLowerCase(),
       Math.max(1, Number(data.quantity || 1)),
@@ -1779,6 +1822,13 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
   function updateLivestock(id, patch) {
     const existing = getLivestock(id);
     if (!existing) return null;
+    let nextName = existing.name;
+    if (patch.name !== undefined) {
+      nextName = String(patch.name || '').trim();
+      if (!nextName) {
+        throw new Error('Livestock name is required');
+      }
+    }
     const nowIso = new Date().toISOString();
     db.prepare(`
       UPDATE livestock
@@ -1786,7 +1836,7 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
           source_vendor = ?, placement = ?, status = ?, notes = ?, updated_at = ?
       WHERE id = ?
     `).run(
-      patch.name !== undefined ? String(patch.name).trim() : existing.name,
+      nextName,
       patch.species !== undefined ? (patch.species ? String(patch.species).trim() : null) : existing.species,
       patch.category !== undefined ? String(patch.category).trim().toLowerCase() : existing.category,
       patch.quantity !== undefined ? Math.max(1, Number(patch.quantity || 1)) : existing.quantity,
@@ -1853,6 +1903,65 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
       return true;
     }
     return false;
+  }
+
+  // --- Livestock Notes Over Time ---
+
+  function listLivestockNotes(livestockId, { order = 'desc', limit = 500 } = {}) {
+    const sortDir = String(order).toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const safeLimit = Math.min(Math.max(Number(limit) || 500, 1), 2000);
+    if (livestockId === undefined || livestockId === null) {
+      return db
+        .prepare(`SELECT * FROM livestock_notes ORDER BY noted_at ${sortDir}, id ${sortDir} LIMIT ?`)
+        .all(safeLimit);
+    }
+    return db
+      .prepare(
+        `SELECT * FROM livestock_notes WHERE livestock_id = ? ORDER BY noted_at ${sortDir}, id ${sortDir} LIMIT ?`
+      )
+      .all(Number(livestockId), safeLimit);
+  }
+
+  function addLivestockNote(livestockId, { noted_at, note, source = 'web' }) {
+    const targetId = Number(livestockId);
+    const item = db.prepare('SELECT id FROM livestock WHERE id = ?').get(targetId);
+    if (!item) {
+      throw new Error(`Livestock item ${livestockId} not found`);
+    }
+    const text = String(note || '').trim();
+    if (!text) {
+      throw new Error('Note text is required');
+    }
+    const notedAtIso = normalizeMeasuredAt(noted_at);
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(
+        'INSERT INTO livestock_notes (livestock_id, noted_at, note, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .run(targetId, notedAtIso, text, source || 'web', nowIso, nowIso);
+    return db.prepare('SELECT * FROM livestock_notes WHERE id = ?').get(Number(res.lastInsertRowid));
+  }
+
+  function updateLivestockNote(noteId, patch) {
+    const existing = db.prepare('SELECT * FROM livestock_notes WHERE id = ?').get(Number(noteId));
+    if (!existing) return null;
+    const nowIso = new Date().toISOString();
+    const nextNotedAt =
+      patch.noted_at !== undefined ? normalizeMeasuredAt(patch.noted_at) : existing.noted_at;
+    const nextNote =
+      patch.note !== undefined ? String(patch.note || '').trim() : existing.note;
+    if (!nextNote) {
+      throw new Error('Note text is required');
+    }
+    db.prepare(
+      'UPDATE livestock_notes SET noted_at = ?, note = ?, updated_at = ? WHERE id = ?'
+    ).run(nextNotedAt, nextNote, nowIso, existing.id);
+    return db.prepare('SELECT * FROM livestock_notes WHERE id = ?').get(existing.id);
+  }
+
+  function deleteLivestockNote(noteId) {
+    const res = db.prepare('DELETE FROM livestock_notes WHERE id = ?').run(Number(noteId));
+    return res.changes > 0;
   }
 
   // --- Unified Chart Timeline Events ---
@@ -1998,6 +2107,10 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     createLivestock,
     updateLivestock,
     deleteLivestock,
+    listLivestockNotes,
+    addLivestockNote,
+    updateLivestockNote,
+    deleteLivestockNote,
     createPhoto,
     listPhotos,
     getPhoto,

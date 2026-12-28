@@ -306,3 +306,38 @@ test('photos are organized into livestock/tank folders, preserve EXIF, and embed
     store.close();
   }
 });
+
+test('livestock notes over time can be added, updated, listed, and deleted', () => {
+  const store = createDatabase(':memory:');
+  try {
+    const fish = store.createLivestock({ name: 'Midas Blenny', category: 'fish' });
+    const n1 = store.addLivestockNote(fish.id, {
+      noted_at: '2026-12-01T10:00:00.000Z',
+      note: 'Started eating frozen mysis',
+    });
+    const n2 = store.addLivestockNote(fish.id, {
+      noted_at: '2026-12-10T10:00:00.000Z',
+      note: 'Moved from quarantine to display',
+    });
+
+    const listed = store.listLivestockNotes(fish.id, { order: 'asc' });
+    assert.equal(listed.length, 2);
+    assert.equal(listed[0].id, n1.id);
+
+    const inv = store.listLivestock();
+    assert.equal(inv[0].note_count, 2);
+    assert.equal(inv[0].latest_note.id, n2.id);
+
+    const updated = store.updateLivestockNote(n1.id, { note: 'Eating mysis & pellets' });
+    assert.equal(updated.note, 'Eating mysis & pellets');
+
+    assert.equal(store.deleteLivestockNote(n2.id), true);
+    assert.equal(store.listLivestockNotes(fish.id).length, 1);
+
+    // Reject whitespace-only livestock names
+    assert.throws(() => store.createLivestock({ name: '   ' }), /Livestock name is required/);
+    assert.throws(() => store.updateLivestock(fish.id, { name: '  \t ' }), /Livestock name is required/);
+  } finally {
+    store.close();
+  }
+});

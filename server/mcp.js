@@ -457,7 +457,7 @@ export function createReefLogMcpServer(store) {
     'add_livestock',
     'Add a new fish, coral, or invertebrate to the tank inventory.',
     {
-      name: z.string().describe('Common name (e.g. "Green Hammer Coral", "Ocellaris Clownfish")'),
+      name: z.string().trim().min(1).max(120).describe('Common name (e.g. "Green Hammer Coral", "Ocellaris Clownfish")'),
       species: z.string().optional().describe('Optional species / morph'),
       category: z.enum(['coral', 'fish', 'invert', 'anemone', 'macroalgae', 'other']).optional(),
       quantity: z.number().int().min(1).optional(),
@@ -474,6 +474,84 @@ export function createReefLogMcpServer(store) {
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text: `Failed to add livestock: ${err.message}` }] };
       }
+    }
+  );
+
+  server.tool(
+    'update_livestock',
+    'Update an existing livestock item (name, species/description, category, quantity, placement, vendor, status, or notes).',
+    {
+      livestock_id: z.number().int().describe('ID of the livestock item to update'),
+      name: z.string().trim().min(1).max(120).optional().describe('Updated common name'),
+      species: z.string().nullable().optional().describe('Updated species / morph (or null to clear)'),
+      category: z.enum(['coral', 'fish', 'invert', 'anemone', 'macroalgae', 'other']).optional(),
+      quantity: z.number().int().min(1).optional(),
+      acquired_at: z.string().optional().describe('Updated ISO-8601 acquisition date'),
+      source_vendor: z.string().nullable().optional(),
+      placement: z.string().nullable().optional(),
+      status: z.enum(['active', 'quarantine', 'passed', 'rehomed']).optional(),
+      notes: z.string().nullable().optional().describe('Updated general description / notes'),
+    },
+    async ({ livestock_id, ...patch }) => {
+      try {
+        const item = store.updateLivestock(livestock_id, patch);
+        if (!item) {
+          return { isError: true, content: [{ type: 'text', text: `Livestock item ${livestock_id} not found` }] };
+        }
+        return { content: [{ type: 'text', text: JSON.stringify({ item }, null, 2) }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: 'text', text: `Failed to update livestock: ${err.message}` }] };
+      }
+    }
+  );
+
+  server.tool(
+    'list_livestock_notes',
+    'List dated progression notes for a specific livestock item.',
+    {
+      livestock_id: z.number().int().describe('Livestock item ID'),
+      order: z.enum(['asc', 'desc']).optional().describe('Chronological order (default "desc")'),
+    },
+    async ({ livestock_id, order }) => {
+      const item = store.getLivestock(livestock_id);
+      if (!item) {
+        return { isError: true, content: [{ type: 'text', text: `Livestock item ${livestock_id} not found` }] };
+      }
+      const notes = store.listLivestockNotes(livestock_id, { order: order || 'desc' });
+      return { content: [{ type: 'text', text: JSON.stringify({ livestock: item, notes }, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    'add_livestock_note',
+    'Add a dated progression note to a livestock item to track observations, placement moves, growth, or treatments over time.',
+    {
+      livestock_id: z.number().int().describe('Livestock item ID'),
+      note: z.string().trim().min(1).max(2000).describe('Observation or progression note'),
+      noted_at: z.string().optional().describe('Optional ISO-8601 date/time (defaults to now)'),
+    },
+    async ({ livestock_id, note, noted_at }) => {
+      try {
+        const created = store.addLivestockNote(livestock_id, { note, noted_at, source: 'mcp' });
+        return { content: [{ type: 'text', text: JSON.stringify({ note: created }, null, 2) }] };
+      } catch (err) {
+        return { isError: true, content: [{ type: 'text', text: `Failed to add livestock note: ${err.message}` }] };
+      }
+    }
+  );
+
+  server.tool(
+    'delete_livestock_note',
+    'Delete a dated livestock note by note ID.',
+    {
+      note_id: z.number().int().describe('ID of the livestock note to delete'),
+    },
+    async ({ note_id }) => {
+      const deleted = store.deleteLivestockNote(note_id);
+      if (!deleted) {
+        return { isError: true, content: [{ type: 'text', text: `Livestock note ${note_id} not found` }] };
+      }
+      return { content: [{ type: 'text', text: JSON.stringify({ deleted: true, note_id }) }] };
     }
   );
 

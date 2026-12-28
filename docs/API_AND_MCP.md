@@ -33,6 +33,10 @@ If `REEFLOG_API_KEY` is configured, include either:
 | `set_dosing_channel` | Create a doser channel or update `daily_amount` (auto-logs changes) | `channel_id?`, `name?`, `parameter_key?`, `daily_amount`, `unit?`, `note?` |
 | `list_livestock` | List corals, fish, and invertebrates | `category?`, `status?` |
 | `add_livestock` | Add new livestock to the tank inventory | `name`, `category?`, `species?`, `quantity?`, `acquired_at?`, `placement?`, `status?`, `notes?` |
+| `update_livestock` | Update livestock details (name, species, placement, status, notes) | `livestock_id`, `name?`, `species?`, `placement?`, `status?`, `notes?` |
+| `list_livestock_notes` | List dated progression notes for a livestock item | `livestock_id`, `order?` |
+| `add_livestock_note` | Add a dated progression note for a livestock item | `livestock_id`, `note`, `noted_at?` |
+| `delete_livestock_note` | Delete a livestock note | `note_id` |
 | `list_photos` | List full tank shots or livestock progression photos | `scope?`, `livestock_id?`, `order?`, `limit?` |
 | `update_photo` | Update photo date, milestone label, or notes | `photo_id`, `taken_at?`, `title?`, `notes?` |
 | `delete_photo` | Delete a photo and its stored image files | `photo_id` |
@@ -124,6 +128,8 @@ curl -X PATCH http://localhost:3000/api/dosing/channels/1 \
 - `POST /api/livestock`
 - `PATCH /api/livestock/:id`
 - `DELETE /api/livestock/:id`
+- `GET /api/livestock/:id/notes` / `POST /api/livestock/:id/notes`
+- `PATCH /api/livestock/notes/:noteId` / `DELETE /api/livestock/notes/:noteId`
 
 ### Livestock & Full Tank Photos
 - `GET /api/livestock/:id/photos?order=asc|desc` — list progression photos for a livestock item

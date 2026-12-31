@@ -234,7 +234,7 @@ test('SQLite backups can be configured, downloaded, retained, and restored', asy
     const legacyBackupPath = path.join(backupDirectory, legacyBackupName);
     srv.store.db.exec(`VACUUM INTO '${legacyBackupPath.replaceAll("'", "''")}'`);
     const legacyDb = new DatabaseSync(legacyBackupPath);
-    legacyDb.exec('DROP TABLE IF EXISTS photos; DROP TABLE IF EXISTS livestock_notes;');
+    legacyDb.exec('DROP TABLE IF EXISTS photos; DROP TABLE IF EXISTS livestock_notes; DROP TABLE IF EXISTS dosing_products;');
     legacyDb.close();
 
     const legacyRestoreRes = await fetch(
@@ -418,6 +418,35 @@ test('MCP Streamable HTTP server exposes tools and resources to AI clients', asy
       arguments: { name: '   ' },
     });
     assert.equal(badMcpLive.isError, true);
+
+    // Volume, product catalog, and dosing recommendations via MCP
+    const volRes = await client.callTool({
+      name: 'set_tank_volume',
+      arguments: {
+        volume_unit: 'gal',
+        volume_mode: 'breakdown',
+        volume_display: 48,
+        volume_sump: 10,
+        volume_sump_fill_percent: 50,
+        volume_displacement_percent: 10,
+      },
+    });
+    const parsedVol = JSON.parse(volRes.content[0].text);
+    assert.equal(parsedVol.system_volume.net_volume_gal, 47.7);
+
+    const prodsRes = await client.callTool({
+      name: 'list_dosing_products',
+      arguments: { parameter: 'alkalinity' },
+    });
+    const prods = JSON.parse(prodsRes.content[0].text).products;
+    assert.ok(prods.some((p) => p.key === 'esv_b_ionic_alk'));
+
+    const recsRes = await client.callTool({
+      name: 'get_dosing_recommendations',
+      arguments: { recover_to_target: true, recovery_days: 7 },
+    });
+    const recsJson = JSON.parse(recsRes.content[0].text);
+    assert.equal(recsJson.system_volume.net_volume_gal, 47.7);
   } finally {
     await transport.close().catch(() => {});
     await client.close().catch(() => {});
@@ -656,6 +685,72 @@ test('Livestock and Full Tank Shot photo progression upload, variants, edit, and
       body: JSON.stringify({ name: ' \t\n ' }),
     });
     assert.equal(badUpdate.status, 400);
+
+    // System volume, dosing products catalog, and recommendations via REST API
+    const volPatch = await fetch(`${srv.baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        volume_unit: 'gal',
+        volume_mode: 'total',
+        volume_total: 48,
+      }),
+    });
+    assert.equal(volPatch.status, 200);
+    const volData = await volPatch.json();
+    assert.equal(volData.system_volume.net_volume_gal, 48);
+
+    const prodListRes = await fetch(`${srv.baseUrl}/api/dosing/products`);
+    assert.equal(prodListRes.status, 200);
+    const prodList = await prodListRes.json();
+    const alkProd = prodList.products.find((p) => p.key === 'esv_b_ionic_alk');
+    assert.ok(alkProd);
+
+    const customProdRes = await fetch(`${srv.baseUrl}/api/dosing/products`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        brand: 'BRS',
+        name: 'Soda Ash',
+        parameter_key: 'alkalinity',
+        potency_per_ml_per_gal: 1.4,
+        max_daily_ml_per_gal: 1.5,
+      }),
+    });
+    assert.equal(customProdRes.status, 201);
+
+    const alkChRes = await fetch(`${srv.baseUrl}/api/dosing/channels`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'B-Ionic Alk',
+        product_id: alkProd.id,
+        daily_amount: 12,
+        changed_at: '2026-12-01T00:00:00.000Z',
+      }),
+    });
+    assert.equal(alkChRes.status, 201);
+
+    for (const [dt, val] of [
+      ['2026-12-02T10:00:00.000Z', 8.5],
+      ['2026-12-04T10:00:00.000Z', 8.3],
+      ['2026-12-06T10:00:00.000Z', 8.1],
+    ]) {
+      await fetch(`${srv.baseUrl}/api/readings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ measured_at: dt, values: { alkalinity: val } }),
+      });
+    }
+
+    const recRes = await fetch(
+      `${srv.baseUrl}/api/dosing/recommendations?recover_to_target=true&recovery_days=7`
+    );
+    assert.equal(recRes.status, 200);
+    const recData = await recRes.json();
+    assert.equal(recData.recommendations.length, 1);
+    assert.equal(recData.recommendations[0].ready, true);
+    assert.ok(recData.recommendations[0].recommendation.recommended_dose > 12);
   } finally {
     await srv.close();
   }

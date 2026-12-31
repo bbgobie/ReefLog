@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createDatabase, evaluateStatus, slugifyKey } from '../server/db.js';
 import { embedXmpMetadata, extractExifMetadata } from '../server/imageMetadata.js';
+import { computeSystemVolume } from '../server/dosingMath.js';
 
 function makeMinimalJpegWithExif({ model = 'Canon EOS R5', dateTime = '2026:11:15 14:22:05' } = {}) {
   // Minimal valid little-endian TIFF with IFD0 (Model + ExifIFDPointer) + ExifIFD (DateTimeOriginal)
@@ -337,6 +338,103 @@ test('livestock notes over time can be added, updated, listed, and deleted', () 
     // Reject whitespace-only livestock names
     assert.throws(() => store.createLivestock({ name: '   ' }), /Livestock name is required/);
     assert.throws(() => store.updateLivestock(fish.id, { name: '  \t ' }), /Livestock name is required/);
+  } finally {
+    store.close();
+  }
+});
+
+test('system volume calculation handles gal, L, and display/sump/displacement breakdown', () => {
+  const directL = computeSystemVolume({ volume_unit: 'L', volume_mode: 'total', volume_total: '189.270589' });
+  assert.equal(directL.net_volume_gal, 50);
+
+  const breakdown = computeSystemVolume({
+    volume_unit: 'gal',
+    volume_mode: 'breakdown',
+    volume_display: '48',
+    volume_sump: '20',
+    volume_sump_fill_percent: '60',
+    volume_displacement_percent: '15',
+  });
+  // gross = 48 + 20 * 0.6 = 60; net = 60 * 0.85 = 51
+  assert.equal(breakdown.gross_volume, 60);
+  assert.equal(breakdown.net_volume, 51);
+  assert.equal(breakdown.net_volume_gal, 51);
+});
+
+test('dosing recommendations enforce confidence gate, hold-steady, 7d recovery, and safety caps', () => {
+  const store = createDatabase(':memory:');
+  try {
+    store.updateSettings({
+      volume_unit: 'gal',
+      volume_mode: 'total',
+      volume_total: '48',
+    });
+
+    const products = store.listDosingProducts();
+    const alkProd = products.find((p) => p.key === 'esv_b_ionic_alk');
+    const caProd = products.find((p) => p.key === 'esv_b_ionic_ca');
+    const no3Prod = products.find((p) => p.key === 'esv_b_ionic_nitrate');
+    assert.equal(alkProd.potency_per_ml_per_gal, 2.07);
+    assert.equal(alkProd.max_daily_ml_per_gal, 1.0);
+    assert.equal(caProd.potency_per_ml_per_gal, 16);
+    assert.equal(caProd.potency_verified, false);
+    assert.equal(no3Prod.potency_per_ml_per_gal, 0.05);
+
+    const alkCh = store.createDosingChannel({
+      name: 'Alk Doser',
+      product_id: alkProd.id,
+      daily_amount: 10,
+      changed_at: '2026-12-01T00:00:00.000Z',
+    });
+    const caCh = store.createDosingChannel({
+      name: 'Ca Doser',
+      product_id: caProd.id,
+      daily_amount: 10,
+      changed_at: '2026-12-01T00:00:00.000Z',
+    });
+
+    // Only 2 readings -> insufficient_data, recommendation must be null
+    store.logReadings({ values: { alkalinity: 8.5, calcium: 480 }, measured_at: '2026-12-02T12:00:00.000Z' });
+    store.logReadings({ values: { alkalinity: 8.3, calcium: 475 }, measured_at: '2026-12-04T12:00:00.000Z' });
+    let recs = store.getDosingRecommendations({ recoverToTarget: true, recoveryDays: 7 });
+    const alkPending = recs.recommendations.find((r) => r.channel.id === alkCh.id);
+    assert.equal(alkPending.ready, false);
+    assert.equal(alkPending.status, 'insufficient_data');
+    assert.equal(alkPending.recommendation, null);
+
+    // 3rd reading spanning >= 3 days -> ready
+    store.logReadings({ values: { alkalinity: 8.1, calcium: 470 }, measured_at: '2026-12-05T12:00:00.000Z' });
+    recs = store.getDosingRecommendations({ recoverToTarget: false, recoveryDays: 7 });
+    const alkSteady = recs.recommendations.find((r) => r.channel.id === alkCh.id);
+    const caRec = recs.recommendations.find((r) => r.channel.id === caCh.id);
+    assert.equal(alkSteady.ready, true);
+    // Drift is roughly -0.133 dKH/day -> hold steady > 10 mL/day
+    assert.ok(alkSteady.recommendation.drift_per_day < -0.1);
+    assert.ok(alkSteady.recommendation.hold_steady_dose > 10);
+    assert.ok(
+      alkSteady.recommendation.hold_steady_range[0] < alkSteady.recommendation.hold_steady_range[1]
+    );
+
+    // With recover_to_target over 7 days (latest 8.1 vs midpoint 8.75) -> slightly higher than hold_steady
+    const recsRec = store.getDosingRecommendations({ recoverToTarget: true, recoveryDays: 7 });
+    const alkWithRec = recsRec.recommendations.find((r) => r.channel.id === alkCh.id);
+    assert.ok(alkWithRec.recommendation.recovery_dose > alkSteady.recommendation.hold_steady_dose);
+
+    // Calcium is above target max (470 > 450 ppm) -> increase blocked!
+    assert.equal(caRec.recommendation.is_above_target, true);
+    assert.equal(caRec.recommendation.capped_above_target, true);
+    assert.equal(caRec.recommendation.recommended_dose, 10);
+
+    // Water change resets the baseline window -> confidence returns to insufficient_data
+    store.completeMaintenanceTask(null, {
+      title: 'Water Change',
+      category: 'water_change',
+      completed_at: '2026-12-06T00:00:00.000Z',
+    });
+    const afterWc = store.getDosingRecommendations();
+    const alkAfterWc = afterWc.recommendations.find((r) => r.channel.id === alkCh.id);
+    assert.equal(alkAfterWc.ready, false);
+    assert.equal(alkAfterWc.window_start_reason, 'water_change');
   } finally {
     store.close();
   }

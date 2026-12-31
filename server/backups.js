@@ -10,6 +10,7 @@ const TABLES = [
   'settings',
   'parameters',
   'maintenance_tasks',
+  'dosing_products',
   'dosing_channels',
   'readings',
   'maintenance_logs',
@@ -27,6 +28,7 @@ const DELETE_ORDER = [
   'parameters',
   'maintenance_tasks',
   'dosing_channels',
+  'dosing_products',
   'livestock',
   'settings',
 ];

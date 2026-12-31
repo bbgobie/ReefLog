@@ -201,6 +201,23 @@ export const api = {
   getDosingLogs: (limit = 100) => request(`/api/dosing/logs?limit=${limit}`),
   deleteDosingLog: (id) =>
     request(`/api/dosing/logs/${id}`, { method: 'DELETE' }),
+  getDosingProducts: (parameter) =>
+    request(`/api/dosing/products${parameter ? `?parameter=${encodeURIComponent(parameter)}` : ''}`),
+  createDosingProduct: (payload) =>
+    request('/api/dosing/products', { method: 'POST', body: JSON.stringify(payload) }),
+  updateDosingProduct: (idOrKey, payload) =>
+    request(`/api/dosing/products/${encodeURIComponent(idOrKey)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteDosingProduct: (idOrKey) =>
+    request(`/api/dosing/products/${encodeURIComponent(idOrKey)}`, { method: 'DELETE' }),
+  getDosingRecommendations: ({ recoverToTarget = false, recoveryDays = 7 } = {}) => {
+    const params = new URLSearchParams();
+    params.set('recover_to_target', String(Boolean(recoverToTarget)));
+    params.set('recovery_days', String(recoveryDays || 7));
+    return request(`/api/dosing/recommendations?${params.toString()}`);
+  },
 
   // Livestock
   getLivestock: ({ category, status } = {}) => {

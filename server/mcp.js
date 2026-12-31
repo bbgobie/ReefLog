@@ -378,7 +378,8 @@ export function createReefLogMcpServer(store) {
       channel_id: z.number().int().optional().describe('Existing channel ID to update; omit to create new channel'),
       name: z.string().optional().describe('Channel name (e.g. "Alkalinity Doser")'),
       supplement: z.string().optional().describe('Supplement name (e.g. "BRS Soda Ash")'),
-      parameter_key: z.string().nullable().optional().describe('Linked parameter key (e.g. "alkalinity", "calcium", "magnesium")'),
+      parameter_key: z.string().nullable().optional().describe('Linked parameter key (e.g. "alkalinity", "calcium", "nitrate", "magnesium")'),
+      product_id: z.union([z.number().int(), z.string()]).nullable().optional().describe('Catalog product ID or key (e.g. "esv_b_ionic_alk")'),
       daily_amount: z.number().min(0).describe('Automated daily dosing amount'),
       unit: z.string().optional().describe('Unit (default "mL/day")'),
       schedule_note: z.string().nullable().optional().describe('Schedule details e.g. "24 hourly doses"'),
@@ -390,6 +391,7 @@ export function createReefLogMcpServer(store) {
       name,
       supplement,
       parameter_key,
+      product_id,
       daily_amount,
       unit,
       schedule_note,
@@ -404,6 +406,7 @@ export function createReefLogMcpServer(store) {
               name,
               supplement,
               parameter_key,
+              product_id,
               daily_amount,
               unit,
               schedule_note,
@@ -425,6 +428,7 @@ export function createReefLogMcpServer(store) {
             name,
             supplement,
             parameter_key,
+            product_id,
             daily_amount,
             unit,
             schedule_note,
@@ -437,6 +441,62 @@ export function createReefLogMcpServer(store) {
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text: `Failed to set doser channel: ${err.message}` }] };
       }
+    }
+  );
+
+  server.tool(
+    'set_tank_volume',
+    'Set total system water volume (in gal or L) directly or from display, sump with fill %, and rock/sand displacement % for dosing math.',
+    {
+      volume_unit: z.enum(['gal', 'L']).optional().describe('Unit ("gal" or "L")'),
+      volume_mode: z.enum(['total', 'breakdown']).optional().describe('"total" for direct net volume, or "breakdown" to compute from display + sump - displacement'),
+      volume_total: z.number().min(0).optional().describe('Direct total net water volume (when volume_mode="total")'),
+      volume_display: z.number().min(0).optional().describe('Display tank gross volume (when volume_mode="breakdown")'),
+      volume_sump: z.number().min(0).optional().describe('Sump gross volume (when volume_mode="breakdown")'),
+      volume_sump_fill_percent: z.number().min(0).max(100).optional().describe('Sump fill percentage (0-100)'),
+      volume_displacement_percent: z.number().min(0).max(90).optional().describe('Rock/sand displacement deduction percentage (0-90)'),
+    },
+    async (args) => {
+      const updates = {};
+      for (const [k, v] of Object.entries(args)) {
+        if (v !== undefined) updates[k] = String(v);
+      }
+      store.updateSettings(updates);
+      const system_volume = store.getSystemVolume();
+      if (system_volume.net_volume > 0) {
+        store.updateSettings({ tank_volume: `${system_volume.net_volume} ${system_volume.unit}` });
+      }
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ system_volume }, null, 2) }],
+      };
+    }
+  );
+
+  server.tool(
+    'list_dosing_products',
+    'List dosing supplement catalog entries with parameter, potency per mL per gal, and label maximum dose.',
+    {
+      parameter: z.string().optional().describe('Optional parameter key filter (e.g. "alkalinity", "calcium", "nitrate")'),
+    },
+    async ({ parameter }) => {
+      const products = store.listDosingProducts({ parameter });
+      return { content: [{ type: 'text', text: JSON.stringify({ products }, null, 2) }] };
+    }
+  );
+
+  server.tool(
+    'get_dosing_recommendations',
+    'Calculate drift-based dosing recommendations (with test-kit uncertainty range, label max, and above-target safety guards) for active doser channels.',
+    {
+      recover_to_target: z.boolean().optional().describe('If true, adds correction over recovery_days to reach target range midpoint'),
+      recovery_days: z.number().int().min(1).max(60).optional().describe('Days over which to recover to target midpoint (default 7)'),
+    },
+    async ({ recover_to_target, recovery_days }) => {
+      const result = store.getDosingRecommendations({
+        recoverToTarget: Boolean(recover_to_target),
+        recoveryDays: recovery_days ?? 7,
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     }
   );
 

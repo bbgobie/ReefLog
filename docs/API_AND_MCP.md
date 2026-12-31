@@ -30,7 +30,10 @@ If `REEFLOG_API_KEY` is configured, include either:
 | `list_maintenance_tasks` | List scheduled maintenance tasks and recent completion logs | `active_only?` |
 | `complete_maintenance_task` | Complete a task (or log ad-hoc maintenance) and advance next due date | `task_id?`, `title?`, `completed_at?`, `details?`, `notes?` |
 | `list_dosing_channels` | List automated doser channels and recent dose change history | `active_only?` |
-| `set_dosing_channel` | Create a doser channel or update `daily_amount` (auto-logs changes) | `channel_id?`, `name?`, `parameter_key?`, `daily_amount`, `unit?`, `note?` |
+| `set_dosing_channel` | Create a doser channel or update `daily_amount` (auto-logs changes) | `channel_id?`, `name?`, `product_id?`, `parameter_key?`, `daily_amount`, `unit?`, `note?` |
+| `set_tank_volume` | Configure net water volume or display/sump/displacement breakdown (`gal`/`L`) | `volume_unit?`, `volume_mode?`, `volume_total?`, `volume_display?`, `volume_sump?`, `volume_sump_fill_percent?`, `volume_displacement_percent?` |
+| `list_dosing_products` | List supplement catalog entries with potency and label maximums | `parameter?` |
+| `get_dosing_recommendations` | Calculate drift-based & recovery dosing recommendations with safety limits | `recover_to_target?`, `recovery_days?` |
 | `list_livestock` | List corals, fish, and invertebrates | `category?`, `status?` |
 | `add_livestock` | Add new livestock to the tank inventory | `name`, `category?`, `species?`, `quantity?`, `acquired_at?`, `placement?`, `status?`, `notes?` |
 | `update_livestock` | Update livestock details (name, species, placement, status, notes) | `livestock_id`, `name?`, `species?`, `placement?`, `status?`, `notes?` |
@@ -111,10 +114,12 @@ curl -X POST http://localhost:3000/api/maintenance/tasks/1/complete \
 
 ### Automated Dosing
 - `GET /api/dosing/channels`
-- `POST /api/dosing/channels`
+- `POST /api/dosing/channels` (accepts `product_id` from `/api/dosing/products`)
 - `PATCH /api/dosing/channels/:id` (automatically records a change in `/api/dosing/logs` when `daily_amount` changes)
 - `DELETE /api/dosing/channels/:id`
 - `GET /api/dosing/logs?parameter=alkalinity` / `DELETE /api/dosing/logs/:id`
+- `GET /api/dosing/products` / `POST /api/dosing/products` / `PATCH /api/dosing/products/:idOrKey` / `DELETE /api/dosing/products/:idOrKey`
+- `GET /api/dosing/recommendations?recover_to_target=true&recovery_days=7`
 
 #### Example: Adjust Automated Doser Channel
 ```bash

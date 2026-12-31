@@ -59,6 +59,13 @@ const settingsUpdateSchema = z.object({
   tank_name: z.string().min(1).max(100).optional(),
   tank_volume: z.string().max(50).optional(),
   tank_notes: z.string().max(1000).optional(),
+  volume_unit: z.enum(['gal', 'L']).optional(),
+  volume_mode: z.enum(['total', 'breakdown']).optional(),
+  volume_total: z.union([z.number().min(0), z.string().max(32)]).optional(),
+  volume_display: z.union([z.number().min(0), z.string().max(32)]).optional(),
+  volume_sump: z.union([z.number().min(0), z.string().max(32)]).optional(),
+  volume_sump_fill_percent: z.union([z.number().min(0).max(100), z.string().max(16)]).optional(),
+  volume_displacement_percent: z.union([z.number().min(0).max(90), z.string().max(16)]).optional(),
 });
 
 const backupSettingsSchema = z.object({
@@ -92,6 +99,7 @@ const dosingChannelCreateSchema = z.object({
   name: z.string().min(1).max(100),
   supplement: z.string().max(120).optional().default(''),
   parameter_key: z.string().max(64).nullable().optional(),
+  product_id: z.union([z.number().int(), z.string()]).nullable().optional(),
   daily_amount: z.number().min(0),
   unit: z.string().max(24).optional().default('mL/day'),
   schedule_note: z.string().max(200).nullable().optional(),
@@ -102,6 +110,19 @@ const dosingChannelCreateSchema = z.object({
 });
 
 const dosingChannelUpdateSchema = dosingChannelCreateSchema.partial();
+
+const dosingProductCreateSchema = z.object({
+  key: z.string().trim().min(1).max(64).optional(),
+  brand: z.string().max(80).optional().default(''),
+  name: z.string().trim().min(1).max(120),
+  parameter_key: z.string().trim().min(1).max(64),
+  potency_per_ml_per_gal: z.number().positive(),
+  max_daily_ml_per_gal: z.number().min(0).nullable().optional(),
+  source_note: z.string().max(500).nullable().optional(),
+  potency_verified: z.boolean().optional().default(true),
+});
+
+const dosingProductUpdateSchema = dosingProductCreateSchema.partial();
 
 const livestockCreateSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -231,6 +252,13 @@ export function buildOpenApiSpec(baseUrl = '') {
       '/api/dosing/channels/{id}': {
         patch: { summary: 'Update doser channel setting (automatically logs change when daily_amount changes)', responses: { 200: { description: 'Updated channel' } } },
       },
+      '/api/dosing/products': {
+        get: { summary: 'List dosing product catalog with potencies and label maximums', responses: { 200: { description: 'Products' } } },
+        post: { summary: 'Add a custom dosing product', responses: { 201: { description: 'Created product' } } },
+      },
+      '/api/dosing/recommendations': {
+        get: { summary: 'Compute drift-based and target-recovery dosing recommendations for active channels', responses: { 200: { description: 'Recommendations' } } },
+      },
       '/api/livestock': {
         get: { summary: 'List tank livestock inventory', responses: { 200: { description: 'Livestock list' } } },
         post: { summary: 'Add new fish, coral, or invertebrate', responses: { 201: { description: 'Created livestock' } } },
@@ -305,7 +333,7 @@ export function createApiRouter(store, backups) {
   });
 
   router.get('/settings', (_req, res) => {
-    res.json({ settings: store.getSettings() });
+    res.json({ settings: store.getSettings(), system_volume: store.getSystemVolume() });
   });
 
   router.patch('/settings', (req, res) => {
@@ -314,7 +342,7 @@ export function createApiRouter(store, backups) {
       return res.status(400).json({ error: 'Invalid settings payload', details: parsed.error.flatten() });
     }
     const settings = store.updateSettings(parsed.data);
-    res.json({ settings });
+    res.json({ settings, system_volume: store.getSystemVolume() });
   });
 
   router.get('/backups', (_req, res) => {
@@ -544,6 +572,7 @@ export function createApiRouter(store, backups) {
       readings,
       maintenance_tasks: store.listMaintenanceTasks(),
       maintenance_logs: store.listMaintenanceLogs({ limit: 2000 }),
+      dosing_products: store.listDosingProducts(),
       dosing_channels: store.listDosingChannels(),
       dosing_logs: store.listDosingLogs({ limit: 2000 }),
       livestock: store.listLivestock(),
@@ -712,6 +741,50 @@ export function createApiRouter(store, backups) {
     const ok = store.deleteDosingLog(req.params.id);
     if (!ok) return res.status(404).json({ error: 'Dosing log not found' });
     res.json({ ok: true });
+  });
+
+  // --- Dosing Product Catalog & Recommendations ---
+  router.get('/dosing/products', (req, res) => {
+    res.json({ products: store.listDosingProducts({ parameter: req.query.parameter }) });
+  });
+
+  router.post('/dosing/products', (req, res) => {
+    const parsed = dosingProductCreateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid dosing product payload', details: parsed.error.flatten() });
+    }
+    try {
+      const product = store.createDosingProduct(parsed.data);
+      res.status(201).json({ product });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.patch('/dosing/products/:idOrKey', (req, res) => {
+    const parsed = dosingProductUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid dosing product update', details: parsed.error.flatten() });
+    }
+    try {
+      const product = store.updateDosingProduct(req.params.idOrKey, parsed.data);
+      if (!product) return res.status(404).json({ error: 'Dosing product not found' });
+      res.json({ product });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/dosing/products/:idOrKey', (req, res) => {
+    const ok = store.deleteDosingProduct(req.params.idOrKey);
+    if (!ok) return res.status(404).json({ error: 'Dosing product not found' });
+    res.json({ ok: true });
+  });
+
+  router.get('/dosing/recommendations', (req, res) => {
+    const recoverToTarget = req.query.recover_to_target === 'true';
+    const recoveryDays = req.query.recovery_days ? Number(req.query.recovery_days) : 7;
+    res.json(store.getDosingRecommendations({ recoverToTarget, recoveryDays }));
   });
 
   // --- Livestock ---

@@ -19,6 +19,13 @@ export function SettingsTab({ settings, parameters, onDataChanged }) {
     tank_name: settings.tank_name || 'My Reef Tank',
     tank_volume: settings.tank_volume || '',
     tank_notes: settings.tank_notes || '',
+    volume_unit: settings.volume_unit === 'L' ? 'L' : 'gal',
+    volume_mode: settings.volume_mode === 'breakdown' ? 'breakdown' : 'total',
+    volume_total: settings.volume_total ?? '',
+    volume_display: settings.volume_display ?? '',
+    volume_sump: settings.volume_sump ?? '',
+    volume_sump_fill_percent: settings.volume_sump_fill_percent ?? '60',
+    volume_displacement_percent: settings.volume_displacement_percent ?? '15',
   });
   const [paramDrafts, setParamDrafts] = useState({});
   const [newParam, setNewParam] = useState({
@@ -54,6 +61,13 @@ export function SettingsTab({ settings, parameters, onDataChanged }) {
       tank_name: settings.tank_name || 'My Reef Tank',
       tank_volume: settings.tank_volume || '',
       tank_notes: settings.tank_notes || '',
+      volume_unit: settings.volume_unit === 'L' ? 'L' : 'gal',
+      volume_mode: settings.volume_mode === 'breakdown' ? 'breakdown' : 'total',
+      volume_total: settings.volume_total ?? '',
+      volume_display: settings.volume_display ?? '',
+      volume_sump: settings.volume_sump ?? '',
+      volume_sump_fill_percent: settings.volume_sump_fill_percent ?? '60',
+      volume_displacement_percent: settings.volume_displacement_percent ?? '15',
     });
   }, [settings]);
 
@@ -79,12 +93,34 @@ export function SettingsTab({ settings, parameters, onDataChanged }) {
     setTimeout(() => setStatusMsg(''), 3000);
   };
 
+  const computedNetVolume = (() => {
+    if (tankForm.volume_mode === 'breakdown') {
+      const display = Math.max(0, Number(tankForm.volume_display || 0)) || 0;
+      const sump = Math.max(0, Number(tankForm.volume_sump || 0)) || 0;
+      const sumpFill = Math.min(100, Math.max(0, Number(tankForm.volume_sump_fill_percent ?? 100) || 0));
+      const dispPct = Math.min(90, Math.max(0, Number(tankForm.volume_displacement_percent ?? 0) || 0));
+      return (display + sump * (sumpFill / 100)) * (1 - dispPct / 100);
+    }
+    return Math.max(0, Number(tankForm.volume_total || 0)) || 0;
+  })();
+  const computedNetGal =
+    tankForm.volume_unit === 'L' ? computedNetVolume / 3.785411784 : computedNetVolume;
+  const computedNetLiters =
+    tankForm.volume_unit === 'L' ? computedNetVolume : computedNetVolume * 3.785411784;
+
   const saveTankSettings = async (e) => {
     e.preventDefault();
     try {
-      await api.updateSettings(tankForm);
+      await api.updateSettings({
+        ...tankForm,
+        volume_total: String(tankForm.volume_total ?? ''),
+        volume_display: String(tankForm.volume_display ?? ''),
+        volume_sump: String(tankForm.volume_sump ?? ''),
+        volume_sump_fill_percent: String(tankForm.volume_sump_fill_percent ?? '60'),
+        volume_displacement_percent: String(tankForm.volume_displacement_percent ?? '15'),
+      });
       onDataChanged();
-      flashSuccess('Tank settings saved');
+      flashSuccess('Tank settings & system volume saved');
     } catch (err) {
       setError(err.message || 'Failed to save tank settings');
     }
@@ -370,42 +406,184 @@ export function SettingsTab({ settings, parameters, onDataChanged }) {
         </div>
       </section>
 
-      {/* Tank Profile */}
+      {/* Tank Profile & System Water Volume */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/65 p-5">
-        <h2 className="text-base font-semibold text-white">Tank Profile</h2>
+        <h2 className="text-base font-semibold text-white">Tank Profile & Total System Volume</h2>
         <p className="mb-4 text-xs text-slate-400">
-          Customize your display name and tank details.
+          Set your net system water volume in gallons or liters (or calculate it from display, sump fill level, and rock/sand displacement). All dosing math uses this number.
         </p>
-        <form onSubmit={saveTankSettings} className="grid gap-4 sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-300">Tank Name</label>
-            <input
-              type="text"
-              value={tankForm.tank_name}
-              onChange={(e) => setTankForm((f) => ({ ...f, tank_name: e.target.value }))}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
-            />
+        <form onSubmit={saveTankSettings} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">Tank Name</label>
+              <input
+                type="text"
+                value={tankForm.tank_name}
+                onChange={(e) => setTankForm((f) => ({ ...f, tank_name: e.target.value }))}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                Header Display Label (optional)
+              </label>
+              <input
+                type="text"
+                value={tankForm.tank_volume}
+                onChange={(e) => setTankForm((f) => ({ ...f, tank_volume: e.target.value }))}
+                placeholder="e.g. 48 G (display label)"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
+              />
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-300">
-              Volume (optional)
-            </label>
-            <input
-              type="text"
-              value={tankForm.tank_volume}
-              onChange={(e) => setTankForm((f) => ({ ...f, tank_volume: e.target.value }))}
-              placeholder="e.g. 90 gal / 340L"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-600 focus:border-cyan-500 focus:outline-none"
-            />
-          </div>
-          <div className="flex items-end">
-            <button
-              type="submit"
-              className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2 text-sm font-semibold text-white hover:bg-cyan-500"
-            >
-              <Save className="h-4 w-4" />
-              Save Tank Info
-            </button>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-cyan-400">
+                  Dosing System Volume
+                </span>
+                <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                  {['gal', 'L'].map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => setTankForm((f) => ({ ...f, volume_unit: u }))}
+                      className={`rounded-md px-2.5 py-1 font-medium ${
+                        tankForm.volume_unit === u
+                          ? 'bg-cyan-600 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {u}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTankForm((f) => ({ ...f, volume_mode: 'total' }))}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    tankForm.volume_mode === 'total'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Direct Total
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTankForm((f) => ({ ...f, volume_mode: 'breakdown' }))}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    tankForm.volume_mode === 'breakdown'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Display + Sump − Displacement
+                </button>
+              </div>
+            </div>
+
+            {tankForm.volume_mode === 'total' ? (
+              <div className="max-w-xs">
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Net Water Volume ({tankForm.volume_unit})
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  placeholder={tankForm.volume_unit === 'gal' ? 'e.g. 42.5' : 'e.g. 160'}
+                  value={tankForm.volume_total}
+                  onChange={(e) => setTankForm((f) => ({ ...f, volume_total: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                />
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Display ({tankForm.volume_unit})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="48"
+                    value={tankForm.volume_display}
+                    onChange={(e) => setTankForm((f) => ({ ...f, volume_display: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Sump ({tankForm.volume_unit})
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="15"
+                    value={tankForm.volume_sump}
+                    onChange={(e) => setTankForm((f) => ({ ...f, volume_sump: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Sump Fill (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    max="100"
+                    value={tankForm.volume_sump_fill_percent}
+                    onChange={(e) =>
+                      setTankForm((f) => ({ ...f, volume_sump_fill_percent: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Rock/Sand Displ. (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    max="90"
+                    value={tankForm.volume_displacement_percent}
+                    onChange={(e) =>
+                      setTankForm((f) => ({ ...f, volume_displacement_percent: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3">
+              <div className="text-xs text-slate-300">
+                Computed Net Water Volume:{' '}
+                <strong className="text-cyan-300">
+                  {computedNetVolume > 0
+                    ? `${computedNetGal.toFixed(1)} gal (${computedNetLiters.toFixed(0)} L)`
+                    : 'Not set'}
+                </strong>
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2 text-sm font-semibold text-white hover:bg-cyan-500"
+              >
+                <Save className="h-4 w-4" />
+                Save Tank & Volume
+              </button>
+            </div>
           </div>
         </form>
       </section>

@@ -12,8 +12,10 @@ Self-hosted reef tank parameter, maintenance, automated dosing, and livestock lo
 - **Maintenance & Task Reminders**
   - Recurring interval reminders (e.g., Water Change, Clean Skimmer Cup, Replace Carbon/Media) with `Overdue` / `Due Soon` / `Scheduled` tracking.
   - One-click task completion logs the event and advances the next due date.
-- **Automated Doser Settings & Change History**
-  - Designed for automated dosing pumps: tracks what each channel is currently set to (`mL/day`, supplement, linked parameter) and automatically logs `previous -> new` change records whenever you adjust a dose.
+- **Automated Doser Settings, Product Catalog & Recommendations**
+  - Configure total net system water volume (`gal` or `L`) directly or from display + sump fill level − rock/sand displacement in **Settings**.
+  - Link each doser channel to a supplement from the **Dosing Product Catalog** (pre-seeded with ESV B-Ionic 2-Part Alk/Ca and B-Ionic Nitrate) storing potency per mL/gal and label max limits.
+  - Calculates parameter drift since the last dose or water-change event (requiring >= 3 readings over 3+ days), displays a test-kit uncertainty range, supports an optional **Recover over 7 days** toggle, caps at label maximums while blocking increases when a parameter is already above target, annotates trends with water changes/dose changes/livestock additions, and provides a one-click **Apply Recommendation** action.
 - **Livestock Inventory & Progression Photos**
   - Track corals, fish, invertebrates, anemones, and macroalgae with acquisition date, placement, vendor, status (`active`, `quarantine`, `rehomed`, `passed`), editable details, and dated observation notes over time.
   - Upload dated photos for each specimen (with live upload progress) to track growth and coloration over time. Photos are organized under `/data/photos/` (`originals/livestock/<id>-<name>/` and `originals/tank/YYYY-MM/`), preserve original EXIF camera metadata, auto-detect EXIF capture dates, and embed ReefLog XMP metadata (tank name, livestock name, species, category, placement, and notes) directly into JPEG/PNG/VP8X files alongside optimized thumbnails and large display views.

@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { embedXmpMetadata, extractExifMetadata } from './imageMetadata.js';
+import { computeChannelRecommendation, computeSystemVolume } from './dosingMath.js';
 
 export const DEFAULT_PARAMETERS = [
   {
@@ -164,6 +165,39 @@ export const DEFAULT_PARAMETERS = [
   },
 ];
 
+export const DEFAULT_DOSING_PRODUCTS = [
+  {
+    key: 'esv_b_ionic_alk',
+    brand: 'ESV',
+    name: 'B-Ionic 2-Part Component 1 (Alkalinity)',
+    parameter_key: 'alkalinity',
+    potency_per_ml_per_gal: 2.07,
+    max_daily_ml_per_gal: 1.0,
+    potency_verified: 1,
+    source_note: 'Label spec: 1 mL per gal raises Alk by 2.07 dKH (0.74 meq/L). Max daily dose: 1 mL/gal/day.',
+  },
+  {
+    key: 'esv_b_ionic_ca',
+    brand: 'ESV',
+    name: 'B-Ionic 2-Part Component 2 (Calcium)',
+    parameter_key: 'calcium',
+    potency_per_ml_per_gal: 16.0,
+    max_daily_ml_per_gal: 1.0,
+    potency_verified: 0,
+    source_note: 'Quoted ESV spec (~16 ppm per mL/gal); check against bottle label. Max daily dose: 1 mL/gal/day.',
+  },
+  {
+    key: 'esv_b_ionic_nitrate',
+    brand: 'ESV',
+    name: 'B-Ionic Nitrate',
+    parameter_key: 'nitrate',
+    potency_per_ml_per_gal: 0.05,
+    max_daily_ml_per_gal: null,
+    potency_verified: 1,
+    source_note: 'ESV label: 1 mL per 20 gal raises NO3 by 1 ppm (0.05 ppm per mL/gal). Do not raise >1 mL/20 gal/day within 5 days.',
+  },
+];
+
 export function evaluateStatus(value, targetMin, targetMax) {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return 'no_data';
@@ -305,11 +339,27 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     CREATE INDEX IF NOT EXISTS idx_maint_logs_time
       ON maintenance_logs (completed_at DESC);
 
+    CREATE TABLE IF NOT EXISTS dosing_products (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT UNIQUE NOT NULL,
+      brand TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      parameter_key TEXT NOT NULL,
+      potency_per_ml_per_gal REAL NOT NULL,
+      max_daily_ml_per_gal REAL,
+      source_note TEXT,
+      potency_verified INTEGER NOT NULL DEFAULT 1,
+      is_builtin INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS dosing_channels (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       supplement TEXT NOT NULL DEFAULT '',
       parameter_key TEXT,
+      product_id INTEGER REFERENCES dosing_products(id) ON DELETE SET NULL,
       daily_amount REAL NOT NULL DEFAULT 0,
       unit TEXT NOT NULL DEFAULT 'mL/day',
       schedule_note TEXT,
@@ -401,6 +451,11 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     db.exec('ALTER TABLE photos ADD COLUMN exif_json TEXT');
   }
 
+  const channelCols = db.prepare('PRAGMA table_info(dosing_channels)').all().map((c) => c.name);
+  if (!channelCols.includes('product_id')) {
+    db.exec('ALTER TABLE dosing_channels ADD COLUMN product_id INTEGER REFERENCES dosing_products(id) ON DELETE SET NULL');
+  }
+
   const now = new Date().toISOString();
 
   // Seed default settings if missing
@@ -408,6 +463,13 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     tank_name: 'My Reef Tank',
     tank_volume: '',
     tank_notes: '',
+    volume_unit: 'gal',
+    volume_mode: 'total',
+    volume_total: '',
+    volume_display: '',
+    volume_sump: '',
+    volume_sump_fill_percent: '60',
+    volume_displacement_percent: '15',
   };
   const insertSetting = db.prepare(
     'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)'
@@ -471,6 +533,34 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     insertSetting.run('seeded_maintenance_v1', '1');
   }
 
+  // Seed initial dosing product catalog once
+  const seededProducts = db
+    .prepare("SELECT value FROM settings WHERE key = 'seeded_dosing_products_v1'")
+    .get();
+  if (!seededProducts) {
+    const insertProd = db.prepare(`
+      INSERT OR IGNORE INTO dosing_products (
+        key, brand, name, parameter_key, potency_per_ml_per_gal, max_daily_ml_per_gal,
+        source_note, potency_verified, is_builtin, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `);
+    for (const prod of DEFAULT_DOSING_PRODUCTS) {
+      insertProd.run(
+        prod.key,
+        prod.brand,
+        prod.name,
+        prod.parameter_key,
+        prod.potency_per_ml_per_gal,
+        prod.max_daily_ml_per_gal,
+        prod.source_note,
+        prod.potency_verified,
+        now,
+        now
+      );
+    }
+    insertSetting.run('seeded_dosing_products_v1', '1');
+  }
+
   function normalizeParameterRow(row) {
     if (!row) return null;
     return {
@@ -487,6 +577,10 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
       out[row.key] = row.value;
     }
     return out;
+  }
+
+  function getSystemVolume() {
+    return computeSystemVolume(getSettings());
   }
 
   function updateSettings(updates) {
@@ -858,6 +952,7 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
 
     return {
       tank: settings,
+      system_volume: computeSystemVolume(settings),
       total_readings: totalReadingsRow.cnt,
       last_measured_at: totalReadingsRow.last_measured_at,
       parameters: items,
@@ -1131,13 +1226,162 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     return res.changes > 0;
   }
 
-  // --- Automated Dosing Channels & Change History ---
+  // --- Dosing Product Catalog ---
 
-  function normalizeDosingChannel(row) {
+  function normalizeDosingProduct(row) {
     if (!row) return null;
     return {
       ...row,
+      potency_verified: Boolean(row.potency_verified),
+      is_builtin: Boolean(row.is_builtin),
+    };
+  }
+
+  function listDosingProducts({ parameter } = {}) {
+    if (parameter) {
+      return db
+        .prepare('SELECT * FROM dosing_products WHERE LOWER(parameter_key) = ? ORDER BY brand ASC, name ASC')
+        .all(slugifyKey(parameter))
+        .map(normalizeDosingProduct);
+    }
+    return db
+      .prepare('SELECT * FROM dosing_products ORDER BY parameter_key ASC, brand ASC, name ASC')
+      .all()
+      .map(normalizeDosingProduct);
+  }
+
+  function getDosingProduct(idOrKey) {
+    if (idOrKey === null || idOrKey === undefined || idOrKey === '') return null;
+    let row = null;
+    if (typeof idOrKey === 'number' || /^\d+$/.test(String(idOrKey))) {
+      row = db.prepare('SELECT * FROM dosing_products WHERE id = ?').get(Number(idOrKey));
+    }
+    if (!row) {
+      const key = slugifyKey(idOrKey);
+      row = db.prepare('SELECT * FROM dosing_products WHERE LOWER(key) = ?').get(key);
+    }
+    return normalizeDosingProduct(row);
+  }
+
+  function createDosingProduct(data) {
+    const name = String(data.name || '').trim();
+    if (!name) throw new Error('Product name is required');
+    const brand = String(data.brand || '').trim();
+    const paramKey = slugifyKey(data.parameter_key);
+    if (!paramKey) throw new Error('parameter_key is required');
+    const potency = Number(data.potency_per_ml_per_gal);
+    if (!Number.isFinite(potency) || potency <= 0) {
+      throw new Error('potency_per_ml_per_gal must be a positive number');
+    }
+    const maxDose =
+      data.max_daily_ml_per_gal === null || data.max_daily_ml_per_gal === undefined || data.max_daily_ml_per_gal === ''
+        ? null
+        : Number(data.max_daily_ml_per_gal);
+    if (maxDose !== null && (!Number.isFinite(maxDose) || maxDose < 0)) {
+      throw new Error('max_daily_ml_per_gal must be non-negative');
+    }
+    const keyBase = slugifyKey(data.key || `${brand}_${name}`) || `product_${Date.now()}`;
+    let key = keyBase;
+    let suffix = 1;
+    while (db.prepare('SELECT id FROM dosing_products WHERE key = ?').get(key)) {
+      key = `${keyBase}_${suffix}`;
+      suffix += 1;
+    }
+    const nowIso = new Date().toISOString();
+    const res = db
+      .prepare(`
+        INSERT INTO dosing_products (
+          key, brand, name, parameter_key, potency_per_ml_per_gal, max_daily_ml_per_gal,
+          source_note, potency_verified, is_builtin, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      `)
+      .run(
+        key,
+        brand,
+        name,
+        paramKey,
+        potency,
+        maxDose,
+        data.source_note ? String(data.source_note).trim() : null,
+        data.potency_verified === false ? 0 : 1,
+        nowIso,
+        nowIso
+      );
+    return getDosingProduct(Number(res.lastInsertRowid));
+  }
+
+  function updateDosingProduct(idOrKey, patch) {
+    const existing = getDosingProduct(idOrKey);
+    if (!existing) return null;
+    const nextName = patch.name !== undefined ? String(patch.name || '').trim() : existing.name;
+    if (!nextName) throw new Error('Product name is required');
+    const nextBrand = patch.brand !== undefined ? String(patch.brand || '').trim() : existing.brand;
+    const nextParamKey =
+      patch.parameter_key !== undefined ? slugifyKey(patch.parameter_key) : existing.parameter_key;
+    if (!nextParamKey) throw new Error('parameter_key is required');
+    const nextPotency =
+      patch.potency_per_ml_per_gal !== undefined
+        ? Number(patch.potency_per_ml_per_gal)
+        : existing.potency_per_ml_per_gal;
+    if (!Number.isFinite(nextPotency) || nextPotency <= 0) {
+      throw new Error('potency_per_ml_per_gal must be a positive number');
+    }
+    const nextMax =
+      patch.max_daily_ml_per_gal !== undefined
+        ? (patch.max_daily_ml_per_gal === null || patch.max_daily_ml_per_gal === ''
+          ? null
+          : Number(patch.max_daily_ml_per_gal))
+        : existing.max_daily_ml_per_gal;
+    if (nextMax !== null && (!Number.isFinite(nextMax) || nextMax < 0)) {
+      throw new Error('max_daily_ml_per_gal must be non-negative');
+    }
+    const nextVerified =
+      patch.potency_verified !== undefined
+        ? (patch.potency_verified ? 1 : 0)
+        : (existing.potency_verified ? 1 : 0);
+    const nextSourceNote =
+      patch.source_note !== undefined
+        ? (patch.source_note ? String(patch.source_note).trim() : null)
+        : existing.source_note;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(`
+      UPDATE dosing_products
+      SET brand = ?, name = ?, parameter_key = ?, potency_per_ml_per_gal = ?,
+          max_daily_ml_per_gal = ?, source_note = ?, potency_verified = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextBrand,
+      nextName,
+      nextParamKey,
+      nextPotency,
+      nextMax,
+      nextSourceNote,
+      nextVerified,
+      nowIso,
+      existing.id
+    );
+    return getDosingProduct(existing.id);
+  }
+
+  function deleteDosingProduct(idOrKey) {
+    const existing = getDosingProduct(idOrKey);
+    if (!existing) return false;
+    const res = db.prepare('DELETE FROM dosing_products WHERE id = ?').run(existing.id);
+    return res.changes > 0;
+  }
+
+  // --- Automated Dosing Channels & Change History ---
+
+  function normalizeDosingChannel(row, productMap = null) {
+    if (!row) return null;
+    const product = row.product_id
+      ? (productMap ? productMap.get(row.product_id) || null : getDosingProduct(row.product_id))
+      : null;
+    return {
+      ...row,
       active: Boolean(row.active),
+      product,
     };
   }
 
@@ -1145,7 +1389,9 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     const sql = activeOnly
       ? 'SELECT * FROM dosing_channels WHERE active = 1 ORDER BY id ASC'
       : 'SELECT * FROM dosing_channels ORDER BY active DESC, id ASC';
-    return db.prepare(sql).all().map(normalizeDosingChannel);
+    const products = listDosingProducts();
+    const productMap = new Map(products.map((p) => [p.id, p]));
+    return db.prepare(sql).all().map((row) => normalizeDosingChannel(row, productMap));
   }
 
   function getDosingChannel(id) {
@@ -1160,18 +1406,30 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     if (Number.isNaN(dailyAmount) || dailyAmount < 0) {
       throw new Error('daily_amount must be a non-negative number');
     }
-    const paramKey = data.parameter_key ? slugifyKey(data.parameter_key) : null;
+    const product = data.product_id ? getDosingProduct(data.product_id) : null;
+    if (data.product_id && !product) {
+      throw new Error(`Dosing product ${data.product_id} not found`);
+    }
+    const paramKey = data.parameter_key
+      ? slugifyKey(data.parameter_key)
+      : (product ? product.parameter_key : null);
+    const supplement = String(
+      data.supplement !== undefined && data.supplement !== ''
+        ? data.supplement
+        : (product ? `${product.brand ? `${product.brand} ` : ''}${product.name}` : '')
+    ).trim();
 
     db.exec('BEGIN');
     try {
       const res = db.prepare(`
         INSERT INTO dosing_channels (
-          name, supplement, parameter_key, daily_amount, unit, schedule_note, active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          name, supplement, parameter_key, product_id, daily_amount, unit, schedule_note, active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         String(data.name).trim(),
-        String(data.supplement ?? '').trim(),
+        supplement,
         paramKey,
+        product ? product.id : null,
         dailyAmount,
         String(data.unit || 'mL/day').trim(),
         data.schedule_note ? String(data.schedule_note).trim() : null,
@@ -1209,13 +1467,32 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     const existing = getDosingChannel(id);
     if (!existing) return null;
     const nowIso = new Date().toISOString();
+    let nextProductId = existing.product_id ?? null;
+    let nextProduct = existing.product || null;
+    if (patch.product_id !== undefined) {
+      if (patch.product_id === null || patch.product_id === '') {
+        nextProductId = null;
+        nextProduct = null;
+      } else {
+        nextProduct = getDosingProduct(patch.product_id);
+        if (!nextProduct) throw new Error(`Dosing product ${patch.product_id} not found`);
+        nextProductId = nextProduct.id;
+      }
+    }
+
     const nextName = patch.name !== undefined ? String(patch.name).trim() : existing.name;
     const nextSupplement =
-      patch.supplement !== undefined ? String(patch.supplement).trim() : existing.supplement;
+      patch.supplement !== undefined
+        ? String(patch.supplement).trim()
+        : (patch.product_id !== undefined && nextProduct
+          ? `${nextProduct.brand ? `${nextProduct.brand} ` : ''}${nextProduct.name}`
+          : existing.supplement);
     const nextParamKey =
       patch.parameter_key !== undefined
         ? (patch.parameter_key ? slugifyKey(patch.parameter_key) : null)
-        : existing.parameter_key;
+        : (patch.product_id !== undefined && nextProduct
+          ? nextProduct.parameter_key
+          : existing.parameter_key);
     const nextUnit = patch.unit !== undefined ? String(patch.unit).trim() : existing.unit;
     const nextAmount =
       patch.daily_amount !== undefined ? Number(patch.daily_amount) : existing.daily_amount;
@@ -1236,13 +1513,14 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     try {
       db.prepare(`
         UPDATE dosing_channels
-        SET name = ?, supplement = ?, parameter_key = ?, daily_amount = ?,
+        SET name = ?, supplement = ?, parameter_key = ?, product_id = ?, daily_amount = ?,
             unit = ?, schedule_note = ?, active = ?, updated_at = ?
         WHERE id = ?
       `).run(
         nextName,
         nextSupplement,
         nextParamKey,
+        nextProductId,
         nextAmount,
         nextUnit,
         nextScheduleNote,
@@ -2063,6 +2341,48 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     return events;
   }
 
+  function getDosingRecommendations({ recoverToTarget = false, recoveryDays = 7 } = {}) {
+    const systemVolume = getSystemVolume();
+    const channels = listDosingChannels({ activeOnly: true });
+    const params = listParameters({ trackedOnly: false });
+    const paramMap = new Map(params.map((p) => [p.key, p]));
+    const doseLogs = listDosingLogs({ limit: 1000 });
+    const maintenanceLogs = listMaintenanceLogs({ limit: 1000 });
+    const livestockRows = db.prepare('SELECT * FROM livestock ORDER BY acquired_at ASC').all();
+
+    const recommendations = channels.map((channel) => {
+      const parameter = channel.parameter_key ? paramMap.get(channel.parameter_key) || null : null;
+      const readings = parameter
+        ? listReadings({ parameter: parameter.key, limit: 1000, order: 'asc' })
+        : [];
+      const rec = computeChannelRecommendation({
+        channel,
+        product: channel.product,
+        parameter,
+        readings,
+        doseLogs,
+        maintenanceLogs,
+        livestockRows,
+        systemVolume,
+        recoverToTarget,
+        recoveryDays,
+      });
+      return {
+        ...rec,
+        channel,
+        product: channel.product,
+        parameter,
+      };
+    });
+
+    return {
+      system_volume: systemVolume,
+      recover_to_target: Boolean(recoverToTarget),
+      recovery_days: Number(recoveryDays) || 7,
+      recommendations,
+    };
+  }
+
   return {
     db,
     dbPath: resolvedPath,
@@ -2074,6 +2394,7 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
       }
     },
     getSettings,
+    getSystemVolume,
     updateSettings,
     listParameters,
     getParameter,
@@ -2100,6 +2421,12 @@ export function createDatabase(dbPath, { photoDirectory } = {}) {
     createDosingChannel,
     updateDosingChannel,
     deleteDosingChannel,
+    listDosingProducts,
+    getDosingProduct,
+    createDosingProduct,
+    updateDosingProduct,
+    deleteDosingProduct,
+    getDosingRecommendations,
     listDosingLogs,
     deleteDosingLog,
     listLivestock,

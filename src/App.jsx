@@ -21,6 +21,7 @@ import { LogModal } from './components/LogModal.jsx';
 import { HistoryTab } from './components/HistoryTab.jsx';
 import { MaintenanceTab } from './components/MaintenanceTab.jsx';
 import { DosingTab } from './components/DosingTab.jsx';
+import { DosingRecommendationsSection } from './components/DosingRecommendationsSection.jsx';
 import { LivestockTab } from './components/LivestockTab.jsx';
 import { TankPhotosTab } from './components/TankPhotosTab.jsx';
 import { SettingsTab } from './components/SettingsTab.jsx';
@@ -199,7 +200,10 @@ export default function App() {
   }
 
   const tankName = summary?.tank?.tank_name || 'My Reef Tank';
-  const tankVolume = summary?.tank?.tank_volume;
+  const sysVol = summary?.system_volume;
+  const tankVolume =
+    summary?.tank?.tank_volume ||
+    (sysVol?.net_volume > 0 ? `${sysVol.net_volume} ${sysVol.unit}` : '');
   const trackedCards = summary?.parameters || [];
   const withReadings = trackedCards.filter((item) => item.status !== 'no_data');
   const inRangeCount = withReadings.filter((item) => item.status === 'in_range').length;
@@ -545,6 +549,15 @@ export default function App() {
               </div>
             </section>
 
+            {/* Recommended Doses */}
+            <DosingRecommendationsSection
+              compact
+              refreshToken={refreshToken}
+              onDataChanged={triggerRefresh}
+              onOpenSettings={() => setActiveTab('settings')}
+              onOpenDosing={() => setActiveTab('dosing')}
+            />
+
             {/* Charts Section */}
             <section>
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -645,6 +658,7 @@ export default function App() {
             parameters={allParameters}
             refreshToken={refreshToken}
             onDataChanged={triggerRefresh}
+            onOpenSettings={() => setActiveTab('settings')}
           />
         ) : activeTab === 'livestock' ? (
           <LivestockTab refreshToken={refreshToken} onDataChanged={triggerRefresh} />
